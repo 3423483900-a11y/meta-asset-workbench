@@ -1,6 +1,15 @@
 import { failure } from './contract-adapter.mjs';
 import { mapFields } from './contract-fields.mjs';
 
+function withDeadline(result,response) {
+  const after=response.headers.get('Retry-After');
+  if (after) {
+    const time=/^\d+$/.test(after) ? Date.now()+1000*Number(after) : Date.parse(after);
+    if (Number.isFinite(time)) result.retryAt=time;
+  }
+  return result;
+}
+
 // An authorization provider supplies a scoped bearer. The extension never reads Meta tabs.
 export function createGraphTransport({ authorize = async () => null, fetchImpl = globalThis.fetch } = {}) {
   return async ({ contract, context, operation, input, signal }) => {
@@ -38,21 +47,15 @@ export function createGraphTransport({ authorize = async () => null, fetchImpl =
     if (init.method === 'GET') url.search = params.toString();
     else init.body = params;
     const response = await fetchImpl(url, init);
+    if (response.status===429) return withDeadline(failure('RATE_LIMITED','平台限流，请暂停操作'),response);
+    if (response.status===401) return failure('AUTH_EXPIRED','当前身份授权已失效');
     const body = await response.json();
     if (!response.ok || body?.error || body?.errors) {
       const error = body?.error;
       const mappings = contract.errors ?? {};
       const subkey = String(error?.code) + '.' + String(error?.error_subcode);
       const mapping = mappings[subkey] ?? mappings[error?.code];
-      if (mapping?.code && mapping.message) {
-        const result=failure(mapping.code,mapping.message);
-        const after=response.headers.get('Retry-After');
-        if (after) {
-          const time=/^\d+$/.test(after) ? Date.now()+1000*Number(after) : Date.parse(after);
-          if (Number.isFinite(time)) result.retryAt=time;
-        }
-        return result;
-      }
+      if (mapping?.code && mapping.message) return withDeadline(failure(mapping.code,mapping.message),response);
       throw new Error('Unclassified platform response');
     }
     const data = contract.responsePath.reduce((value, key) => value?.[key], body);

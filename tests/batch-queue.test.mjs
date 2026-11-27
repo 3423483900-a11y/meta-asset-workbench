@@ -83,6 +83,29 @@ test('confirmed pairs submit one at a time, waiting 2–5 seconds from each repl
   assert.deepEqual(h.batch().items.map(x => x.reason), ['已关联', '已关联', '已关联']);
 });
 
+test('different batches of the same scope wait for the preceding reply and its interval, including after reopening', async () => {
+  const h = host({random: () => 1});
+  h.queue.start([pairs[0]]);
+  h.queue.start([pairs[1]]);
+  await h.clock.advance(9000);
+  assert.deepEqual(h.calls, [['11', '81', 1000]]);
+  h.replies.shift()(success);
+  await settle();
+  await h.clock.advance(4999);
+  assert.equal(h.calls.length, 1);
+  await h.clock.advance(1);
+  assert.deepEqual(h.calls[1], ['12', '81', 15000]);
+  h.replies.shift()(success);
+  await settle();
+  h.queue.close();
+  const next = host({storage: h.options.storage, clock: h.clock});
+  next.queue.start([pairs[2]]);
+  await next.clock.advance(4999);
+  assert.deepEqual(next.calls, []);
+  await next.clock.advance(1);
+  assert.deepEqual(next.calls, [['13', '81', 20000]]);
+});
+
 test('pause preserves a reply, closing in the gap persists the remaining wait and never auto-resumes', async () => {
   const h = host();
   const id = h.queue.start(pairs.slice(0, 3));
@@ -209,6 +232,22 @@ test('a different account or BM sees only a paused-batch hint; modes and Chrome 
   const original = host({storage:h.options.storage});
   assert.equal(original.batch().id,id);
   assert.equal(original.batch().items.length,2);
+});
+
+test('each platform stop pauses sibling batches and needs an explicit resume before another pair is sent', async () => {
+  for (const reason of ['平台限流', '登录失效', '安全验证']) {
+    const h = host();
+    h.queue.start([pairs[0]]);
+    const sibling = h.queue.start([pairs[1]]);
+    h.replies.shift()({kind: 'global-error', reason});
+    await settle();
+    const batches = h.queue.snapshot().batches;
+    assert.deepEqual(batches.map(row => [row.status, row.reason]), [['paused', reason], ['paused', reason]]);
+    await h.clock.advance(10000);
+    assert.deepEqual(h.calls.map(call => call[0]), ['11']);
+    h.queue.resume(sibling);
+    assert.deepEqual(h.calls.map(call => call[0]), ['11', '12']);
+  }
 });
 
 test('abandon ends only unsent rows and preserves success, failure and missing receipts', async () => {
@@ -503,6 +542,7 @@ test('target correction is offered only for a missing target with remaining unse
   assert.deepEqual(root.buttons, []);
   assert.doesNotMatch(root.textContent, /请修正目标 BM/);
   h.queue.start(pairs.slice(1));
+  await h.clock.advance(2000);
   h.replies.shift()({kind: 'target-missing'});
   await settle();
   assert.deepEqual(root.buttons, ['修正目标 BM', '放弃未执行项']);
@@ -573,7 +613,7 @@ test('a source restriction stops every outstanding share for the same BM and rej
   assert.equal(h.queue.snapshot().sourceRestriction, '来源 BM 尚未获准分享');
   assert.throws(() => h.queue.start(pairs), /来源 BM 尚未获准分享/);
   h.queue.start([{...pairs[0], status: 'skipped', reason: '已具备权限'}]);
-  assert.equal(h.calls.length, 2);
+  assert.equal(h.calls.length, 1);
   h.queue.close();
   const reopened = host({kind: 'share', storage: h.options.storage, clock: h.clock});
   assert.equal(reopened.queue.snapshot().sourceRestriction, undefined);
@@ -582,9 +622,22 @@ test('a source restriction stops every outstanding share for the same BM and rej
   assert.deepEqual(reopened.calls, []);
   const recovered = reopened.queue.snapshot().batches.find(batch => batch.id === sibling);
   assert.equal(recovered.status, 'source-restricted');
-  assert.deepEqual(recovered.items.map(row => row.status), ['unknown', 'queued']);
+  assert.deepEqual(recovered.items.map(row => row.status), ['queued', 'queued']);
   reopened.queue.start(pairs.slice(0,1));
   assert.equal(reopened.calls.length, 1);
+});
+
+test('reopening preserves a target-missing stop while an already sent item remains ambiguous',async()=>{
+  const h=host({kind:'share',check:()=>({kind:'target-missing',reason:'目标 BM 不存在'})});
+  const id=h.queue.start([{...pairs[0],status:'skipped',recheck:true},...pairs.slice(1)]);
+  await h.queue.refresh(id);
+  assert.equal(h.batch().status,'target-missing');
+  h.queue.close();
+  const reopened=host({kind:'share',storage:h.options.storage,clock:h.clock});
+  assert.equal(reopened.batch().status,'target-missing');
+  reopened.queue.resume(id);
+  await h.clock.advance(5000);
+  assert.deepEqual(reopened.calls,[]);
 });
 
 test('a restriction identified during receipt verification preserves the sent outcome as unknown', async () => {
@@ -637,4 +690,38 @@ test('a platform deadline detected during preflight survives pause, a shorter up
   await reopened.queue.resume(id);
   assert.deepEqual(reopened.checks, [['11','81']]);
   assert.deepEqual(reopened.calls.map(call => call[0]), ['12']);
+});
+
+test('a platform deadline with no batches blocks new writes until the same deadline after reopening', async () => {
+  const h = host();
+  h.queue.pauseForPlatform('请等待平台限流解除', 11000);
+  h.queue.pauseForPlatform('较短等待', 3000);
+  assert.throws(() => h.queue.start([pairs[0]]), /等待平台限流解除/);
+  h.queue.close();
+  const next = host({storage: h.options.storage, clock: h.clock});
+  await next.clock.advance(9999);
+  assert.deepEqual(next.queue.snapshot().platformWait, {reason: '请等待平台限流解除', retryAt: 11000});
+  assert.throws(() => next.queue.start([pairs[0]]), /等待平台限流解除/);
+  const otherKind = host({kind: 'share', storage: h.options.storage, clock: h.clock});
+  otherKind.queue.start([pairs[0]]);
+  assert.equal(otherKind.calls.length, 1);
+  await next.clock.advance(1);
+  next.queue.start([pairs[0]]);
+  assert.deepEqual(next.calls, [['11', '81', 11000]]);
+});
+
+test('a platform deadline from a submission also blocks rechecks of earlier batches', async () => {
+  const h = host();
+  const first = h.queue.start([pairs[0]]);
+  h.replies.shift()({kind: 'unknown'});
+  await settle();
+  await h.clock.advance(2000);
+  h.queue.start([pairs[1]]);
+  h.replies.shift()({kind: 'global-error', reason: '请稍后重试', retryAt: 16000});
+  await settle();
+  await h.queue.check(first);
+  assert.deepEqual(h.checks, []);
+  await h.clock.advance(13000);
+  await h.queue.check(first);
+  assert.deepEqual(h.checks, [['11', '81']]);
 });

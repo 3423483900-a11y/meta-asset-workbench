@@ -412,6 +412,62 @@ test('筛选像素时身份失效会暂停在途批次的后续项，保留读�
   assert.equal(h.writes().length,1);
 });
 
+test('同一业务项仍在原批次中时再次核对会跳过，不能重复发送',async t=>{
+  const h=await host(t);
+  await h.select('31','32');
+  h.model.confirm(await h.model.review('81'));
+  await settle();
+  h.model.select('31',false);
+  const review=await h.model.review('81');
+  assert.equal(review.sendCount,0);
+  assert.match(review.rows[0].reason,/批次/);
+  h.model.confirm(review);
+  await h.clock.advance(5000);
+  assert.deepEqual(h.writes().map(i=>i.pixelId),['31','32']);
+});
+
+test('像素列表触发限流时继续按钮遵守平台等待时间',async t=>{
+  let limited=false;
+  const h=await host(t,{listPixels:()=>limited?{...error('RATE_LIMITED','请等待'),retryAt:90000}:
+    completePage(['31','32'].map(businessId=>({businessId})))});
+  await h.select('31','32');
+  const id=h.model.confirm(await h.model.review('81'));
+  await settle();
+  limited=true;
+  await h.model.load();
+  assert.equal(h.batch().retryAt,90000);
+  const reads=h.calls.length;
+  assert.equal((await h.model.review('81')).ok,false);
+  assert.equal((await h.model.load()).complete,false);
+  assert.equal(h.calls.length,reads);
+  h.model.queue.resume(id);
+  await h.clock.advance(5000);
+  assert.equal(h.writes().length,1);
+});
+
+test('逐像素读取明确告知目标 BM 不存在时，停止其余预查与全部发送',async t=>{
+  const h=await host(t,{readShareEvidence:i=>i.pixelId==='31'?error('TARGET_BM_NOT_FOUND','明确查无'):evidence(i)});
+  await h.select('31','32');
+  const result=await h.model.review('81');
+  assert.equal(result.ok,false);
+  assert.match(result.message,/查询不到对应的 BM ID/);
+  assert.equal(h.calls.filter(([op])=>op==='readShareEvidence').length,1);
+  assert.equal(h.writes().length,0);
+});
+test('像素列表确认来源受限会停止该 BM 的待发项',async t=>{
+  let denied=false;
+  const h=await host(t,{listPixels:()=>denied?error('SOURCE_RESTRICTED','来源暂时受限'):
+    completePage(['31','32'].map(businessId=>({businessId})))});
+  await h.select('31','32');
+  h.model.confirm(await h.model.review('81'));
+  await settle();
+  denied=true;
+  await h.model.load();
+  await h.clock.advance(5000);
+  assert.equal(h.batch().status,'source-restricted');
+  assert.equal(h.writes().length,1);
+});
+
 test('实时契约在确认后失效，恢复时保留所有未发项直到核实契约',async t => {
   const h=await host(t);
   await h.select('31','32');

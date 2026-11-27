@@ -44,10 +44,13 @@ export default {
   "responsePath": ["sample"],
   "responseFields": {
     "items": {"list": "assets", "fields": {"businessId": "asset_number", "name": "display_name"}},
-    "page_info": {"fields": {"has_next_page": "paging.more", "end_cursor": "paging.cursor"}}
+    "page_info": {"fields": {"has_next_page": "paging.more", "end_cursor": "paging.cursor"}},
+    "pendingAgreement": {"from": "agreement", "fields": {"agreementId": "agreement_number"}}
   }
 }
 ```
+
+对可选子对象使用 `from`。例中 `agreement: null` 会得到 `pendingAgreement: null`，响应未提供该字段时则保留缺失。业务逻辑可据此区分明确查无和证据不足。
 
 `config/live-reads.json` 和 `config/live-writes.json` 分别保存版本号和操作表。三项写契约为 `null`。真实身份读取尚待独立验证。缺失项返回 `CONTRACT_UNCONFIGURED`，版本不匹配返回 `CONTRACT_VERSION_MISMATCH`。某一配置不可读时，`CONFIG_UNAVAILABLE` 给出应检查的文件名。
 

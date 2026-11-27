@@ -63,6 +63,10 @@ export function openShareWorkbench({adapter,context,sessionSignal,...options}) {
     return check(row);
   }
   const queue = openBatchQueue({context,sessionSignal,...options,kind:'share',beforeSubmit:availability,submit,check});
+  function waitMessage() {
+    const wait=queue.snapshot().platformWait;
+    return wait && (wait.reason+' · 请等待至 '+new Date(wait.retryAt).toLocaleString('zh-CN'));
+  }
   async function refresh(batchId) {
     const batches = queue.snapshot().batches.filter(row => !batchId || row.id === batchId);
     for (const batch of batches) {
@@ -103,7 +107,7 @@ export function openShareWorkbench({adapter,context,sessionSignal,...options}) {
       return true;
     }
     if (!globalErrors.has(response.code)) return false;
-    for (const batch of queue.snapshot().batches) queue.pause(batch.id,response.message,response.retryAt);
+    queue.pauseForPlatform(response.message,response.retryAt);
     return true;
   }
   async function review(targetBmId,{signal} = {}) {
@@ -112,6 +116,8 @@ export function openShareWorkbench({adapter,context,sessionSignal,...options}) {
     const changed = () => current !== version || signal?.aborted || sessionSignal?.aborted;
     const stale = () => denied('核对条件已变化，请重新核对');
     if (changed()) return stale();
+    const wait=waitMessage();
+    if (wait) return denied(wait);
     if (!businessId(targetBmId)) return denied('请输入数字目标 BM ID');
     if (correction?.oldTarget === targetBmId) return denied('请重新核对新的目标 BM ID');
     if (!selected.size) return denied('请先勾选当前来源 BM 的像素');
@@ -121,6 +127,7 @@ export function openShareWorkbench({adapter,context,sessionSignal,...options}) {
     let message = '跨账号预查不可用，仅按填写的数字目标 BM ID 核对';
     if (!preflight.ok && !unsupportedTargets.has(preflight.code)) {
       pauseOnError(preflight);
+      if (preflight.code === 'TARGET_BM_NOT_FOUND') return denied('查询不到对应的 BM ID');
       return denied(preflight.message);
     }
     const data = preflight.data;
@@ -133,9 +140,11 @@ export function openShareWorkbench({adapter,context,sessionSignal,...options}) {
       const input = {...target,pixelId:pixel.pixelId};
       const response = await adapter.execute('readShareEvidence',input,context,{signal});
       if (changed()) return stale();
+      if (response.code === 'TARGET_BM_NOT_FOUND') return denied('查询不到对应的 BM ID');
       if (!response.ok && pauseOnError(response)) return denied(response.message);
       const result = response.ok ? classify(response.data,input) : {state:'unverified',reason:'权限待核验 · '+response.message};
-      rows.push({...pixel,targetId:targetBmId,status:result.state === 'missing' ? 'queued':'skipped',reason:result.reason,
+      const reserved = result.state === 'missing' && queue.pendingReason(pixel.pixelId,targetBmId,correction?.id);
+      rows.push({...pixel,targetId:targetBmId,status:result.state === 'missing' && !reserved ? 'queued':'skipped',reason:reserved || result.reason,
         recheck:['pending','unverified'].includes(result.state),checkedAt:options.clock?.now() ?? Date.now()});
     }
     const sendCount = rows.filter(row => row.status === 'queued').length;
@@ -163,12 +172,14 @@ export function openShareWorkbench({adapter,context,sessionSignal,...options}) {
     const revision = ++listing;
     endCorrection();
     available.clear();
+    const wait=waitMessage();
+    if (wait) return {items:[],complete:false,message:wait};
     if (sourceBmId !== context.bmId) {
       selected.clear();
       return {items:[],complete:false,message:'请切换到该来源 BM 并重新核实身份'};
     }
     const result = await readAssetList({adapter,context,signal,kind:'pixels',filters:filter?{businessId:filter}:{}});
-    if (!sessionSignal?.aborted && globalErrors.has(result.code)) pauseOnError(result);
+    if (!sessionSignal?.aborted && !result.complete) pauseOnError(result);
     if (listing === revision && !signal?.aborted && !sessionSignal?.aborted) {
       for (const row of result.items) {
         if (businessId(row.businessId)) available.set(row.businessId,{pixelId:row.businessId,name:row.name});

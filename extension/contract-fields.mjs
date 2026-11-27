@@ -8,7 +8,8 @@ export function validFields(fields) {
   return Object.entries(fields).every(([key,node]) => {
     if (!fieldName(key)) return false;
     if (typeof node === 'string') return path(node);
-    return record(node) && Object.keys(node).every(name=>['list','fields'].includes(name)) &&
+    return record(node) && Object.keys(node).every(name=>['from','list','fields'].includes(name)) &&
+      (node.from === undefined || (node.list === undefined && path(node.from))) &&
       (node.list === undefined || path(node.list)) && validFields(node.fields);
   });
 }
@@ -27,6 +28,10 @@ export function mapFields(input, fields) {
     } else if (node.list !== undefined) {
       const values = read(input,node.list);
       if (Array.isArray(values)) output[key] = values.map(item=>mapFields(item,node.fields));
+    } else if (node.from !== undefined) {
+      const source=read(input,node.from);
+      if (source===null) output[key]=null;
+      else if (record(source)) output[key]=mapFields(source,node.fields);
     } else {
       output[key] = mapFields(input,node.fields);
     }

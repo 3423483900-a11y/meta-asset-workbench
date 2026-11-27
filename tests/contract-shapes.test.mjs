@@ -38,3 +38,18 @@ test('明确映射的限流保留平台给定的最早重试时间',async()=>{
   assert.equal(result.code,'RATE_LIMITED');
   assert.ok(result.retryAt>=before+60000);
 });
+test('重命名可选的协议详情时，查无、字段缺失及已存在是三种不同证据',async()=>{
+  const definition={...contract,responseFields:{pendingAgreement:{from:'agreement',fields:{agreementId:'agreement_id'}}}};
+  for(const [raw,expected] of [[{agreement:null},{pendingAgreement:null}],[{},{}],
+    [{agreement:{agreement_id:'11'}},{pendingAgreement:{agreementId:'11'}}]]){
+    const result=await call(definition,async()=>Response.json({sample:raw}));
+    assert.deepEqual(result.data,expected);
+  }
+});
+test('HTTP 429 即使响应体为空或未配置错误码仍保留限流和等待时间',async()=>{
+  for(const body of ['',JSON.stringify({error:{code:901}})]){
+    const result=await call(contract,async()=>new Response(body,{status:429,headers:{'Retry-After':'60'}}));
+    assert.equal(result.code,'RATE_LIMITED');
+    assert.ok(result.retryAt>Date.now()+55000);
+  }
+});

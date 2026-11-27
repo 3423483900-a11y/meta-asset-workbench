@@ -77,7 +77,8 @@ export async function readAssetList({ adapter, context, kind, filters = {}, sign
     if (signal?.aborted) return incomplete('QUERY_CHANGED', '查询环境或筛选条件已切换');
     if (!response.ok) {
       const limited = ['CONTRACT_UNCONFIGURED', 'CONTRACT_VERSION_MISMATCH', 'CONFIG_UNAVAILABLE'].includes(response.code);
-      return incomplete(response.code, (limited ? '读取能力受限 · ' : '') + response.message);
+      return {...incomplete(response.code, (limited ? '读取能力受限 · ' : '') + response.message),
+        ...(Number.isFinite(response.retryAt) ? {retryAt:response.retryAt} : {})};
     }
     const { items: rows, page_info: info } = response.data ?? {};
     if (!Array.isArray(rows)) return incomplete('INVALID_PAGE', '响应缺少资产列表');

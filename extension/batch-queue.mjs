@@ -67,6 +67,7 @@ export function openBatchQueue({context, kind, submit, check, beforeSubmit, stor
   const modePrefix = storagePrefix + mode + '.';
   const identityPrefix = modePrefix + accountId + '.' + bmId + '.';
   const prefix = identityPrefix + kind + '.';
+  const waitKey = 'pixel.platform-wait.v1.' + [mode, accountId, bmId, kind].join('.');
   let sessionQueuesByScope;
   if (sessionSignal) {
     sessionQueuesByScope = sessionQueues.get(sessionSignal) ?? new Map();
@@ -75,19 +76,33 @@ export function openBatchQueue({context, kind, submit, check, beforeSubmit, stor
   }
   const listeners = new Set();
   const batches = new Map();
-  const timers = new Map();
   const checking = new Map();
+  let timer;
+  let inFlight;
+  let nextAt = 0;
+  let platformWait;
   let closed = false;
   let owned = false;
   let sourceRestriction;
   const ready = latch();
   let release;
+  function waitingForPlatform() {
+    return platformWait?.retryAt > clock.now();
+  }
+  function recordWait(reason, retryAt) {
+    if (!Number.isFinite(retryAt) || retryAt <= clock.now() || retryAt <= (platformWait?.retryAt ?? 0)) return false;
+    platformWait = {reason: reason || '平台要求暂停批次', retryAt};
+    return true;
+  }
   function loadRecords() {
     batches.clear();
+    platformWait = JSON.parse(storage.getItem(waitKey));
     for (let i = 0; i < storage.length; ++i) {
       const key = storage.key(i);
       if (key?.startsWith(prefix)) {
         const batch = JSON.parse(storage.getItem(key));
+        // Older records stored the platform deadline only on the affected batch.
+        recordWait(batch.reason, batch.retryAt);
         batches.set(batch.id, batch);
       }
     }
@@ -97,10 +112,6 @@ export function openBatchQueue({context, kind, submit, check, beforeSubmit, stor
     storage.setItem(prefix + batch.id, JSON.stringify(batch));
     for (const notify of listeners) notify();
   }
-  function stopTimer(id) {
-    clock.clearTimeout(timers.get(id));
-    timers.delete(id);
-  }
   function restrictSource(reason, currentBatch) {
     if (kind !== 'share' || !owned || closed) return;
     sourceRestriction = reason || '来源 BM 分享受限';
@@ -108,23 +119,28 @@ export function openBatchQueue({context, kind, submit, check, beforeSubmit, stor
       if (batch !== currentBatch && !batch.items.some(row => row.status === 'queued')) continue;
       batch.status = 'source-restricted';
       batch.reason = sourceRestriction;
-      stopTimer(batch.id);
       if (batch !== currentBatch) save(batch);
     }
+    schedule();
   }
-  function schedule(batch) {
-    stopTimer(batch.id);
-    if (closed || checking.has(batch.id) || batch.status !== 'running' || batch.items.some(i => i.status === 'in-flight')) return;
-    const item = batch.items.find(row => row.status === 'queued');
-    if (!item) {
-      batch.status = 'finished';
-      save(batch);
-      return;
+  function schedule() {
+    clock.clearTimeout(timer);
+    if (closed) return;
+    let candidate;
+    for (const batch of batches.values()) {
+      if (batch.status !== 'running' || checking.has(batch.id) || batch === inFlight) continue;
+      const item = batch.items.find(row => row.status === 'queued');
+      if (item) {
+        candidate ??= {batch, item};
+      } else {
+        batch.status = 'finished';
+        save(batch);
+      }
     }
-    if (sourceRestriction) return;
-    const delay = batch.nextAt - clock.now();
-    if (delay > 0) timers.set(batch.id, clock.setTimeout(() => schedule(batch), delay));
-    else dispatch(batch, item);
+    if (!candidate || inFlight || sourceRestriction || waitingForPlatform()) return;
+    const delay = nextAt - clock.now();
+    if (delay > 0) timer = clock.setTimeout(schedule, delay);
+    else dispatch(candidate.batch, candidate.item);
   }
   async function dispatch(batch, item) {
     if (beforeSubmit) {
@@ -135,17 +151,17 @@ export function openBatchQueue({context, kind, submit, check, beforeSubmit, stor
         return;
       }
     }
+    inFlight = batch;
     item.status = 'in-flight';
     item.sentAt = clock.now();
     save(batch); // Persist the dispatch before the transport can observe it.
     const result = await invoke(submit, item);
     if (closed) return;
     applyResult(batch, item, result);
-    if (batch.items.some(row => row.status === 'queued')) {
-      batch.nextAt = clock.now() + Math.round(2000 + random() * 3000);
-    }
+    batch.nextAt = nextAt = clock.now() + Math.round(2000 + random() * 3000);
     save(batch);
-    schedule(batch);
+    inFlight = undefined;
+    schedule();
   }
   function applyResult(batch, item, result, fromCheck = false) {
     // A read error describes the verification attempt, not the outcome of an earlier write.
@@ -173,12 +189,7 @@ export function openBatchQueue({context, kind, submit, check, beforeSubmit, stor
         break;
       case 'global-error':
         item.status = 'unknown';
-        stopTimer(batch.id);
-        if (!['source-restricted', 'target-missing'].includes(batch.status)) {
-          batch.status = 'paused';
-          batch.reason = reason || '平台要求暂停批次';
-        }
-        batch.retryAt = Math.max(batch.retryAt ?? 0, Number.isFinite(result.retryAt) ? result.retryAt : 0);
+        pauseForPlatform(reason, result.retryAt, batch);
         break;
       case 'target-missing': {
         const currentTarget = batch.targetId ?? batch.items.find(row => row.status === 'queued')?.targetId ?? item.targetId;
@@ -201,15 +212,29 @@ export function openBatchQueue({context, kind, submit, check, beforeSubmit, stor
         item.status = 'unknown';
     }
   }
+  function pauseForPlatform(reason, retryAt, currentBatch) {
+    if (!owned || closed) return;
+    if (recordWait(reason, retryAt)) storage.setItem(waitKey, JSON.stringify(platformWait));
+    for (const batch of batches.values()) {
+      if (batch !== currentBatch && !['running', 'paused'].includes(batch.status)) continue;
+      if (!['source-restricted', 'target-missing'].includes(batch.status)) {
+        batch.status = 'paused';
+        batch.reason = waitingForPlatform() ? platformWait.reason : reason || '平台要求暂停批次';
+      }
+      if (waitingForPlatform()) batch.retryAt = platformWait.retryAt;
+      if (batch !== currentBatch) save(batch);
+    }
+    schedule();
+  }
   function pause(id, reason = '操作员已暂停', retryAt) {
     const batch = batches.get(id);
     if (!owned || closed || !batch) return;
-    if (batch.status !== 'running' && !(batch.status === 'paused' && Number.isFinite(retryAt))) return;
-    stopTimer(id);
+    if (Number.isFinite(retryAt)) return pauseForPlatform(reason, retryAt);
+    if (batch.status !== 'running') return;
     batch.status = 'paused';
     batch.reason = reason;
-    if (Number.isFinite(retryAt)) batch.retryAt = Math.max(batch.retryAt ?? 0, retryAt);
     save(batch);
+    schedule();
   }
   async function invoke(operation, item) {
     try {
@@ -220,7 +245,7 @@ export function openBatchQueue({context, kind, submit, check, beforeSubmit, stor
   }
   function verify(id, refreshPending = false) {
     const batch = batches.get(id);
-    if (!owned || closed || !batch || batch.retryAt > clock.now()) return;
+    if (!owned || closed || !batch || waitingForPlatform()) return;
     // A refresh can extend a recovery already in progress. Set iteration also
     // visits appended rows, without reading a pixel twice in the same pass.
     const active = checking.get(id);
@@ -232,6 +257,7 @@ export function openBatchQueue({context, kind, submit, check, beforeSubmit, stor
     if (active) return active.work;
     const work = (async () => {
       for (const item of items) {
+        if (waitingForPlatform()) break;
         const skipped = item.status === 'skipped';
         const result = await invoke(check, item);
         if (closed) return;
@@ -245,7 +271,7 @@ export function openBatchQueue({context, kind, submit, check, beforeSubmit, stor
       }
     })().finally(() => {
       checking.delete(id);
-      schedule(batch);
+      schedule();
     });
     checking.set(id, {items, work});
     return work;
@@ -257,8 +283,9 @@ export function openBatchQueue({context, kind, submit, check, beforeSubmit, stor
       sent.reason = '工作台中断，结果待核验';
       batch.nextAt = clock.now() + Math.round(2000 + random() * 3000);
     }
+    nextAt = Math.max(nextAt, batch.nextAt || 0);
     if (sent || batch.status === 'running') {
-      if (batch.status !== 'source-restricted') {
+      if (!['source-restricted','target-missing'].includes(batch.status)) {
         batch.status = 'paused';
         batch.reason = '工作台已关闭';
       }
@@ -268,9 +295,9 @@ export function openBatchQueue({context, kind, submit, check, beforeSubmit, stor
   function close() {
     if (closed) return;
     closed = true;
+    clock.clearTimeout(timer);
     if (owned) {
       for (const batch of batches.values()) {
-        stopTimer(batch.id);
         recover(batch);
       }
     }
@@ -279,8 +306,24 @@ export function openBatchQueue({context, kind, submit, check, beforeSubmit, stor
     release?.();
   }
 
+  function pendingReason(pixelId,targetId,exceptId) {
+    for (const batch of batches.values()) {
+      if (batch.id===exceptId) continue;
+      const item=batch.items.find(row=>row.pixelId===pixelId && row.targetId===targetId &&
+        ['queued','in-flight','unknown'].includes(row.status));
+      if (item) return item.status==='unknown' ? '原批次结果待核验，请先回查' : '已在原批次排队或执行中';
+    }
+    return '';
+  }
+  function checkOverlap(items,exceptId) {
+    for (const row of items) {
+      const reason=row.status==='queued' && pendingReason(row.pixelId,row.targetId,exceptId);
+      if (reason) throw new Error(reason+'，请重新核对');
+    }
+  }
   const queue = {
     ready: ready.promise,
+    pendingReason,
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -290,12 +333,14 @@ export function openBatchQueue({context, kind, submit, check, beforeSubmit, stor
       if (!owned) throw new Error('同一身份的批次由其他工作台占用');
       const confirmed = confirmedItems(items, kind);
       if (sourceRestriction && confirmed.some(row => row.status === 'queued')) throw new Error(sourceRestriction);
+      if (waitingForPlatform() && confirmed.some(row => row.status === 'queued')) throw new Error(platformWait.reason);
+      checkOverlap(confirmed);
       const id = crypto.randomUUID();
       const batch = {id, kind, status: 'running', reason: '', nextAt: 0,
         items: confirmed};
       batches.set(id, batch);
       save(batch);
-      schedule(batch);
+      schedule();
       return id;
     },
     snapshot() {
@@ -308,22 +353,22 @@ export function openBatchQueue({context, kind, submit, check, beforeSubmit, stor
         if (other && other.status !== 'finished') { hasOtherPaused = true; break; }
       }
       return {batches: structuredClone([...batches.values()]), hasOtherPaused,
+        ...(waitingForPlatform() ? {platformWait: {...platformWait}} : {}),
         ...(sourceRestriction ? {sourceRestriction} : {}), ...(!owned && !closed ? {busy: true} : {})};
     },
     resume(id) {
       const batch = batches.get(id);
-      if (!owned || closed || batch?.status !== 'paused' || batch.retryAt > clock.now()) return;
+      if (!owned || closed || batch?.status !== 'paused' || waitingForPlatform()) return;
       batch.status = 'running';
       batch.reason = '';
       batch.retryAt = 0;
       save(batch);
       if (batch.items.some(row => row.status === 'unknown')) return verify(id);
-      schedule(batch);
+      schedule();
     },
     abandon(id) {
       const batch = batches.get(id);
       if (!owned || closed || !batch) return;
-      stopTimer(id);
       for (const row of batch.items) {
         if (row.status === 'queued') {
           row.status = 'abandoned';
@@ -333,6 +378,7 @@ export function openBatchQueue({context, kind, submit, check, beforeSubmit, stor
       batch.status = 'finished';
       batch.reason = '已放弃未执行项';
       save(batch);
+      schedule();
     },
     correctTarget(id, targetId, reviewedItems) {
       const batch = batches.get(id);
@@ -343,6 +389,7 @@ export function openBatchQueue({context, kind, submit, check, beforeSubmit, stor
       }
       if (reviewedItems !== undefined) {
         const reviewed = confirmedItems(reviewedItems, kind);
+        checkOverlap(reviewed,id);
         const byPixel = new Map(reviewed.map(row => [row.pixelId, row]));
         if (reviewed.length !== remaining.length || reviewed[0].targetId !== targetId ||
             remaining.some(row => !byPixel.has(row.pixelId))) {
@@ -358,7 +405,7 @@ export function openBatchQueue({context, kind, submit, check, beforeSubmit, stor
       this.resume(id);
       return id;
     },
-    close, pause, check: verify, refresh: id => verify(id, true), restrictSource: reason => restrictSource(reason)
+    close, pause, pauseForPlatform, check: verify, refresh: id => verify(id, true), restrictSource: reason => restrictSource(reason)
   };
   sessionQueuesByScope?.set(prefix, queue);
   sessionSignal?.addEventListener('abort', close, {once: true});
