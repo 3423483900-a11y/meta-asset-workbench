@@ -10,6 +10,11 @@
 .flow-drawer>header button { width:32px; height:32px; padding:0; background:#f3f6f6; border:0; border-radius:5px; color:inherit; font-size:23px; cursor:pointer }
 .flow-drawer-body { flex:1; padding:22px 24px; overflow:auto; overflow-wrap:anywhere }
 .flow-drawer>footer { justify-content:flex-end; border-top:1px solid #dfe6e7; flex-wrap:wrap }
+.flow-table-scroll { overflow:auto }
+.flow-progress-card { padding:12px 0; border-bottom:1px solid #dce6e2 }
+.flow-progress-card h3 { margin:0; color:#1d4642 }
+.flow-progress-card small { color:#546b66 }
+.progress-note { color:#665427; background:#fbf5de; padding:10px 12px; border-radius:5px }
 .flow-table { width:100%; border-collapse:collapse; text-align:left; font-size:14px }
 .flow-table th { background:#f4f7f7; color:#53696d; font-size:12px; font-weight:600 }
 .flow-table td,.flow-table th { padding:12px; border-bottom:1px solid #e0e8e8 }

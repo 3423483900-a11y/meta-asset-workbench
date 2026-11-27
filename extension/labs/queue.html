@@ -1,0 +1,13 @@
+<!doctype html><html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>批次恢复演练 · 像素资产工作台</title>
+<link rel="stylesheet" href="../shell.css"><link rel="stylesheet" href="../ui/flows.css">
+<link rel="stylesheet" href="queue.css"><script type="module" src="queue.mjs"></script>
+</head><body class="queue-lab"><main>
+<h1>批次恢复演练</h1><p>本地测试宿主。确认后提交两颗测试像素与两个测试账户的四个组合。</p>
+<section class="flow-toolbar" aria-label="测试条件">
+<label>操作身份 <select id="identity"><option value="initial">账号甲 · BM 甲</option><option value="other">账号乙 · BM 甲</option><option value="other-bm">账号甲 · BM 乙</option></select></label>
+<label>提交响应 <select id="result"><option value="success">成功</option><option value="unknown">结果不明</option><option value="item-error">单项失败</option><option value="account-error">账户不可用</option><option value="global-error">需要重新授权</option></select></label>
+<button id="start" type="button">确认演练批次</button><button id="restart" type="button">模拟关闭并重开</button>
+</section><p>本页已发项数 <output id="sent">0</output></p><section id="progress" aria-label="批次进度"></section>
+</main></body></html>

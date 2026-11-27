@@ -1,0 +1,5 @@
+.queue-lab{background:#f0f5f3;color:#15332d;font:15px/1.6 system-ui,sans-serif;margin:0}
+.queue-lab main{max-width:980px;margin:3rem auto;padding:1.5rem 2rem;background:white;border:1px solid #d9e3df}
+.queue-lab label,.queue-lab button,.queue-lab select{font:inherit}
+.queue-lab button,.queue-lab select{padding:.45rem .75rem;border:1px solid #b6c8c1;border-radius:5px;background:white;color:inherit}
+.queue-lab button:not(:disabled){cursor:pointer}.queue-lab #start{background:#006e63;color:white}
