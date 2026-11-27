@@ -19,3 +19,7 @@ Blocked by: 无
 - [ ] **归档。** 将写前、回执、写后三份脱敏证据用同一组编号串联。在对应的[写契约占位](../prototype-write-contracts.json)登记经核实的事实和正例证据编号，未知字段保留 `null`。跨端用业务编号比对，OBJ1 只用于映射已确认的详情读取。线上操作遵循平台文档支持的能力和版本，网页私有只读标识仅保留为原型观察元数据。[规格](../spec.md) · [ADR-0002](../../../docs/adr/0002-operation-identifiers.md)
 
 ## Comments
+
+2026-11-27。操作员提供了 fbspider 3.4 中伙伴授权分类和通用转发分支的源码线索。Dsa012 上次在原生界面看到新 BM 分享限制，本轮没有新的资格核验或 P1 分享回执。使用该 BM 联调前，先在官方环境核实其当前分享资格、应用授权及与 Ew011 的既有关系。
+
+Meta 公开指南列出了 `agencies` 分享操作，以及与 V1 用途对应的 `ADVERTISE`、`ANALYZE` 任务。若双方已有获批关系，回查 B 对 P1 的两项权限；若已有待接受关系，核对原协议中是否新增 P1；若尚无关系，核对新协议是否包含 P1。后两种情形将回执中的待处理请求编号与 B 端记录对应，统一使用 P1 比对。伙伴列表只返回名称和编号时，权限仍待核验。[候选契约](../prototype-write-contracts.json) · [Meta 像素分享指南](https://developers.facebook.com/docs/business-management-apis/business-asset-management/guides/business-pixel-sharing/)

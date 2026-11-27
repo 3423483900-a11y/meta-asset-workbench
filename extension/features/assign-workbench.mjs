@@ -135,6 +135,7 @@ export function openAssignWorkbench({adapter,context,sessionSignal,...options}) 
     const response = await adapter.execute('assignPixel',input,context,{signal:sessionSignal});
     if (!response.ok) return failureResult(response);
     const data = response.data;
+    if (samePair(data,input) && data.acknowledged === true) return {kind:'receipt',acknowledged:true};
     if (!samePair(data,input) || typeof data.receiptId !== 'string' || !data.receiptId.trim()) {
       return {kind:'unknown',reason:'结果待核验 · 回执未对应接收方、像素和账户'};
     }

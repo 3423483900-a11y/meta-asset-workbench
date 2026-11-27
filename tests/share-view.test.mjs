@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setImmediate } from 'node:timers/promises';
-import { readFile } from 'node:fs/promises';
 import { ContractTransportAdapter } from '../extension/contract-adapter.mjs';
 import feature from '../extension/features/share.mjs';
 
@@ -50,11 +49,9 @@ async function openWorkbench(t, { delayedTarget, mode = 'fixture', sourceRestric
   const pixels = [{businessId:'30001', name:'商城结账'}, {businessId:'30004', name:'目录浏览'}, {businessId:'30006', name:'活动页'}];
   const calls = [];
   let rightsVisible = false;
-  // Live reads here are injected responses; the write configuration comes from the shipped extension.
   const read = mode === 'fixture' ? {} : { verified:true, method:'GET', documentation:'https://developers.facebook.com/docs/graph-api/',
     apiVersion:'v1.0', path:['example'], params:[], responsePath:[] };
-  const writes = mode === 'fixture' ? {version:1,operations:{sharePixel:{}}}
-    : JSON.parse(await readFile(new URL('../extension/config/live-writes.json',import.meta.url),'utf8'));
+  const writes = {version:1,operations:{sharePixel:mode === 'fixture' ? {} : null}};
   const adapter = new ContractTransportAdapter({
     mode, reads:{version:1,operations:{listPixels:read,checkShareTarget:read,readShareEvidence:read,
       ...(mode === 'fixture' ? {checkShareSource:{}} : {})}}, writes,
@@ -180,7 +177,7 @@ test('目标 ID 修改后重新核对，迟到的旧预查和非法 ID 不会进
   assert.deepEqual(app.written(), []);
 });
 
-test('真实模式已有读取能力但发布的写契约未配置时，仍能核对逐项详情且确认保持禁用', async t => {
+test('真实模式已有读取能力但分享写契约缺失时，仍能核对逐项详情且确认保持禁用', async t => {
   const app = await openWorkbench(t, {mode:'live'});
   app.begin(); await setImmediate();
   assert.match(app.activeDialog().textContent, /已具备权限/);

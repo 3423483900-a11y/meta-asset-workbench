@@ -48,14 +48,40 @@ await withWorkbench(directory, async open => {
 
   await select('mode', 'live');
   await waitText('mode-badge', '真实');
-  await waitText('verification-message', '契约未配置');
+  await waitText('verification-message', '缺少当前身份的 Graph 授权配置');
   assert.equal(await text('account-id'), '—');
   assert.equal(await text('bm-id'), '—');
   assert.equal(await page.evaluate('document.querySelectorAll("#feature-nav button:enabled").length'), 0);
   await page.close();
   const live = await open();
   await waitFor('重新打开后保留真实模式', async () => live.evaluate(
-    'document.getElementById("mode").value === "live" && document.getElementById("verification-message").innerText.includes("契约未配置")'
+    'document.getElementById("mode").value === "live" && document.getElementById("verification-message").innerText.includes("缺少当前身份的 Graph 授权配置")'
   ));
-  console.log('真实模式显示契约未配置、业务操作停用；重新打开后仍为真实模式。');
+  console.log('真实模式提示缺少 Graph 授权，业务操作停用；重新打开后仍为真实模式。');
+
+  // Exercise the installed workbench's normal storage-change and verification path.
+  // This profile has no external network. Only the two expected identity reads are stubbed.
+  async function configureTestConnection() {
+    const {setGraphConnection} = await import(chrome.runtime.getURL('runtime-config.mjs'));
+    const localFetch = window.fetch.bind(window);
+    window.fetch = (resource, init) => {
+      const url = new URL(resource, location.href);
+      if (url.origin === location.origin) return localFetch(resource, init);
+      if (url.origin !== 'https://graph.facebook.com' || init.method !== 'GET') throw Error('Unexpected request');
+      if (url.pathname === '/v24.0/me') return Response.json({id:'101',name:'测试操作员'});
+      if (url.pathname === '/v24.0/me/businesses') return Response.json({data:[{id:'202',name:'测试 BM'}]});
+      throw Error('Unexpected Graph operation');
+    };
+    return (await setGraphConnection({graphBaseUrl:'https://graph.facebook.com/v24.0', accountId:'101',
+      bmId:'202', role:'B', accessToken:'offline-browser-sample'})).ok;
+  }
+  assert.equal(await live.evaluate('(' + configureTestConnection.toString() + ')()'), true);
+  await waitFor('扩展持久化连接变更后核实账号与 BM', () => live.evaluate(
+    'document.getElementById("account-id").textContent === "101" && document.getElementById("bm-id").textContent === "202"'
+  ));
+  await live.evaluate("import(chrome.runtime.getURL('runtime-config.mjs')).then(m => m.clearGraphConnection())");
+  await waitFor('撤销本地连接后停用业务入口', () => live.evaluate(
+    'document.getElementById("account-id").textContent === "—" && document.querySelectorAll("#feature-nav button:enabled").length === 0'
+  ));
+  console.log('真实模式已通过本地授权配置写入、身份核验与移除配置的离线验收。');
 });

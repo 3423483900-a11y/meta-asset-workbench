@@ -6,10 +6,12 @@ import { ContractTransportAdapter } from '../extension/contract-adapter.mjs';
 const config = async (name) => JSON.parse(await readFile(new URL('../extension/config/' + name, import.meta.url)));
 const accountA = { accountId: '10001', bmId: '20001', role: 'A', accountName: '测试账号 A', bmName: '星河工作室' };
 
-test('真实契约未补证时，分享、接受和分配都返回契约未配置，发送数为零', async () => {
+test('未登记的写契约不会发出请求，即使同一安装包支持公开 Graph 操作', async () => {
   const sent = [];
   const adapter = new ContractTransportAdapter({
-    mode: 'live', reads: await config('live-reads.json'), writes: await config('live-writes.json'),
+    mode: 'live', reads: await config('live-reads.json'), writes: {version:1,operations:{
+      sharePixel:null, acceptAgreement:null, assignPixel:null
+    }},
     transport: (request) => sent.push(request)
   });
   for (const operation of ['sharePixel', 'acceptAgreement', 'assignPixel']) {
@@ -18,6 +20,24 @@ test('真实契约未补证时，分享、接受和分配都返回契约未配�
     assert.equal(result.message, '契约未配置');
   }
   assert.equal(sent.length, 0);
+});
+
+test('已记录的公开操作只接受与业务名称相符的路径、方法和固定权限', async () => {
+  const documented = {
+    documented:true, profile:'sharePixel', apiVersion:'v24.0', method:'POST',
+    documentation:'https://developers.facebook.com/docs/business-management-apis/business-asset-management/guides/business-pixel-sharing/',
+    path:['{pixelId}','agencies'], params:['targetBmId'],paramNames:{targetBmId:'business'},
+    constants:{permitted_tasks:['ADVERTISE','ANALYZE']}, responsePath:[]
+  };
+  for (const [operation,overrides,allowed] of [
+    ['sharePixel',{},true], ['anotherOperation',{},false], ['sharePixel',{path:['me']},false],
+    ['sharePixel',{constants:{permitted_tasks:['EDIT']}},false],
+    ['sharePixel',{constants:{access_token:'test'}},false], ['sharePixel',{params:['extra']},false]
+  ]) {
+    const adapter = new ContractTransportAdapter({mode:'live',
+      writes:{version:1,operations:{[operation]:{...documented,...overrides}}}});
+    assert.equal(adapter.availability(operation).ok, allowed, operation);
+  }
 });
 
 

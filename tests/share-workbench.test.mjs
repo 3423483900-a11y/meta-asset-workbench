@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { setImmediate as settle } from 'node:timers/promises';
 import { readFile } from 'node:fs/promises';
 import { ContractTransportAdapter } from '../extension/contract-adapter.mjs';
+import {publicAcknowledgment} from '../extension/public-graph.mjs';
 
 const feature = new URL('../extension/features/', import.meta.url);
 const context = {role:'A',accountId:'10001',bmId:'20001',bmName:'来源',mode:'fixture'};
@@ -183,7 +184,8 @@ test('加载扩展后已核实的 A 身份有分享入口，外置测试契约�
   assert.deepEqual(share.roles,['A']);
   const result = await env.adapterFor('fixture').execute('checkShareTarget',{sourceBmId:'20001',targetBmId:'20002'},context);
   assert.equal(result.data.targetBmId,'20002');
-  assert.equal(env.adapterFor('live').availability('sharePixel').ok,false);
+  assert.equal(env.adapterFor('live').availability('sharePixel').data.profile,'sharePixel');
+  assert.equal(env.adapterFor('live').availability('listPixels').code,'CONTRACT_UNCONFIGURED');
 });
 
 
@@ -225,6 +227,107 @@ test('确认只发送明确缺项并请求整套固定权限，回执单独不�
   assert.match(h.batch().items[1].reason,/A 端暂无法核验/);
   assert.equal(h.batch().items[1].checkedAt,1000);
   assert.deepEqual(h.calls.map(call=>call[0]),['listPixels','checkShareTarget','readShareEvidence','readShareEvidence','sharePixel','readShareEvidence']);
+});
+
+test('待处理回执记录分享分支和请求编号，重开后仍回查权限与完整协议', async t => {
+  const storage = new Records();
+  const prior = {sourceBmId:'20001',targetBmId:'81',status:'none'};
+  const h = await host(t,{
+    readShareEvidence: input => evidence(input,{advertise:false},{priorRelationship:prior}),
+    sharePixel: input => {
+      assert.deepEqual(input.priorRelationship,prior);
+      return ok({...input,acknowledged:true,outcome:'new-pending',pendingRequestId:'50'});
+    }
+  },{storage});
+  await h.select('31');
+  h.model.confirm(await h.model.review('81'));
+  await settle();
+  const first = h.batch().items[0];
+  assert.equal(first.acknowledged,true);
+  assert.equal(first.status,'unknown');
+  assert.equal(first.receiptId,undefined);
+  assert.equal(first.shareOutcome,'new-pending');
+  assert.equal(first.pendingRequestId,'50');
+  assert.equal(first.checkedAt,1000);
+  h.session.abort();
+  const reopened = await host(t,{}, {storage});
+  assert.equal(reopened.batch().items[0].shareOutcome,'new-pending');
+  assert.equal(reopened.batch().items[0].pendingRequestId,'50');
+  assert.equal(reopened.writes().length,0);
+});
+
+test('同一批次返回同一协议编号时，即使写前仍读到旧空关系，后项也标记并入', async t => {
+  const prior = {sourceBmId:'20001',targetBmId:'81',status:'none'};
+  const h = await host(t,{
+    readShareEvidence: input => evidence(input,{advertise:false},{priorRelationship:prior}),
+    sharePixel: input => ok(publicAcknowledgment('sharePixel',input,{success:true,pending_request_id:'50'}))
+  });
+  await h.select('31','32');
+  h.model.confirm(await h.model.review('81'));
+  await settle();
+  await h.clock.advance(2000);
+  assert.deepEqual(h.batch().items.map(row=>row.shareOutcome),['new-pending','merged-pending']);
+  assert.deepEqual(h.calls.map(([op])=>op),['listPixels','checkShareTarget','readShareEvidence','readShareEvidence',
+    'readShareEvidence','sharePixel','readShareEvidence','readShareEvidence','sharePixel','readShareEvidence']);
+});
+
+test('恢复后写前重读无法核实 BM 关系时丢弃预览中的空关系', async t => {
+  const storage = new Records();
+  const prior = {sourceBmId:'20001',targetBmId:'81',status:'none'};
+  const write = input => ok(publicAcknowledgment('sharePixel',input,{success:true,pending_request_id:input.pixelId}));
+  const h = await host(t,{readShareEvidence: input => evidence(input,{advertise:false},{priorRelationship:prior}),
+    sharePixel:write},{storage});
+  await h.select('31','32');
+  h.model.confirm(await h.model.review('81'));
+  await settle();
+  h.session.abort();
+  const next = await host(t,{sharePixel:write},{storage});
+  await next.model.queue.resume(next.batch().id);
+  await next.clock.advance(2000);
+  assert.equal(next.writes()[0]?.priorRelationship,undefined);
+  assert.deepEqual(next.batch().items.map(row=>row.shareOutcome),['new-pending','pending-unclassified']);
+});
+
+test('分享写前核对失败保留未提交，暂停并继续期间迟到的核对也不能发送',async t => {
+  const prior = {sourceBmId:'20001',targetBmId:'81',status:'none'};
+  const delayed = Promise.withResolvers();
+  let reads = 0;
+  const h = await host(t,{readShareEvidence:input => {
+    reads++;
+    if (reads===2) return delayed.promise;
+    if (reads===3) return error('READ_FAILED','读取失败');
+    return evidence(input,{advertise:false},{priorRelationship:prior});
+  }});
+  await h.select('31');
+  const id = h.model.confirm(await h.model.review('81'));
+  await settle();
+  h.model.queue.pause(id);
+  h.model.queue.resume(id);
+  delayed.resolve(evidence({sourceBmId:'20001',targetBmId:'81',pixelId:'31'},
+    {advertise:false},{priorRelationship:prior}));
+  await settle();
+  assert.equal(h.writes().length,0);
+  assert.equal(h.batch().status,'paused');
+  assert.equal(h.batch().items[0].status,'queued');
+  assert.equal(h.batch().items[0].sentAt,undefined);
+  assert.equal(reads,3);
+});
+
+test('预览后其他操作员已添加同一像素时，写前核实后跳过，保留未发送状态',async t => {
+  let reads = 0;
+  const prior = {sourceBmId:'20001',targetBmId:'81',status:'none'};
+  const h = await host(t,{readShareEvidence:input => {
+    const extra = ++reads === 1 ? {priorRelationship:prior} : {pendingAgreement:pending(input)};
+    return evidence(input,{advertise:false},extra);
+  }});
+  await h.select('31');
+  h.model.confirm(await h.model.review('81'));
+  await settle();
+  assert.equal(h.writes().length,0);
+  const item = h.batch().items[0];
+  assert.equal(item.sentAt,undefined);
+  assert.equal(item.status,'skipped');
+  assert.match(item.reason,/待 B 接受/);
 });
 
 test('全部已具备权限的批次保留逐项跳过结果并且零发送', async t => {

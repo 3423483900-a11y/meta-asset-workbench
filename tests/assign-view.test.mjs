@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {readFile} from 'node:fs/promises';
 import {setImmediate as settle} from 'node:timers/promises';
 import {ContractTransportAdapter} from '../extension/contract-adapter.mjs';
 
@@ -66,8 +65,7 @@ async function openPage(t,{mode='fixture',records=new Map(),bmId='20002',account
     documentation:'https://developers.facebook.com/docs/graph-api/',path:['example'],params:[],responsePath:[]};
   const adapter = new ContractTransportAdapter({mode,
     reads:{version:1,operations:Object.fromEntries(Object.keys(handlers).filter(op=>op!=='assignPixel').map(op=>[op,read]))},
-    writes:mode === 'fixture' ? {version:1,operations:{assignPixel:{}}}
-      : JSON.parse(await readFile(new URL('../extension/config/live-writes.json',import.meta.url),'utf8')),
+    writes:{version:1,operations:{assignPixel:mode === 'fixture' ? {} : null}},
     async transport({operation,input}) { calls.push({operation,input}); return {ok:true,data:await handlers[operation](input)}; }
   });
   await feature.mount({root,adapter,context,signal:view.signal,sessionSignal:session.signal});

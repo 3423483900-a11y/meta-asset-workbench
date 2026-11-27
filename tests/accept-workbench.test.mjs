@@ -72,6 +72,17 @@ test('筛选候选后用未筛选首页读取整份协议，写前重读每页�
   assert.deepEqual(f.open({...B,mode:'live'}).records(),[]);
 });
 
+test('按协议确认的公开回执可无独立回执编号，逐像素权限仍分别核验',async () => {
+  const f = setup();
+  f.handlers.acceptAgreement = () => ({...identity,acknowledged:true,status:'accepted'});
+  const review = await f.review();
+  assert.ok(f.model.arm(review));
+  const {record} = await f.model.confirm(review);
+  assert.equal(record.state,'accepted');
+  assert.equal(record.receiptId,undefined);
+  assert.deepEqual(record.pixels.map(p => p.granted),[true,false]);
+});
+
 for (const [label,rows,flag,pattern] of [
   ['混合资产',[asset('30001'),{assetType:'page',businessId:'111'}],false,/Meta 后台/],
   ['未知类型',[{businessId:'30001'}],false,/类型.*Meta 后台/],

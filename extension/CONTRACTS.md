@@ -54,11 +54,11 @@ export default {
 
 对可选子对象使用 `from`。例中 `agreement: null` 会得到 `pendingAgreement: null`，响应未提供该字段时则保留缺失。业务逻辑可据此区分明确查无和证据不足。
 
-`config/live-reads.json` 和 `config/live-writes.json` 分别保存版本号和操作表。三项写契约为 `null`。真实身份读取尚待独立验证。缺失项返回 `CONTRACT_UNCONFIGURED`，版本不匹配返回 `CONTRACT_VERSION_MISMATCH`。某一配置不可读时，`CONFIG_UNAVAILABLE` 给出应检查的文件名。
+`config/live-reads.json` 和 `config/live-writes.json` 分别保存读取和写入操作表。随包提供 Graph v24.0 的五个公开操作，覆盖像素分享、协议接受、广告账户分配，以及读取伙伴和广告账户关联。适配器用 `documented:true` 和对应的 `profile` 选择响应处理逻辑。权限明细、协议资产清单等前序读取仍需单独配置。缺失项返回 `CONTRACT_UNCONFIGURED`，契约版本不匹配返回 `CONTRACT_VERSION_MISMATCH`。
 
 依照 [ADR-0002](../docs/adr/0002-operation-identifiers.md)，在确认官方文档、真实授权与业务证据后才配置对应操作。`verified` 为 true，`documentation` 指向平台文档，`apiVersion` 指定明确版本。`path` 是路径段数组，可用 `{bmId}` 等数字业务编号占位，`method` 对应只读 GET 或写入 POST，`params` 是参数名列表，`responsePath` 是成功数据的逐层字段。可选 `errors` 将明确的错误码或「错误码.子码」映射到 `{code,message}`。缺乏已核实的写入回执时，业务结果保持待核验。
 
-`createEnvironment({readJSON,features,liveTransport})` 支持注入真实传输。`createGraphTransport({authorize,fetchImpl})` 构造 HTTPS Graph 传输，授权提供方按当前上下文和操作返回受支持的 bearer。发行包仅配本地工作台所需权限。接入正式授权时，需要另外完成相应来源的 Chrome 权限配置和身份核验。自动化测试使用受控返回，未发送平台请求。
+`createEnvironment({readJSON,features,liveTransport})` 支持注入传输。`createGraphTransport({authorize,fetchImpl})` 构造 HTTPS Graph 请求。发行包的主机权限限于 `https://graph.facebook.com/*`，使用 OAuth bearer。生产连接、模式偏好和批次的存储键，以及每个业务调用的参数与返回值，见[工程架构与联调交接](../docs/HANDOFF-V1-ARCHITECTURE.md)。
 
 
-正常工作台在首次需要真实授权时读取 `config/authorization.json`。默认 `module` 为 `null`。部署方完成授权验证后，在安装包内提供 `providers/<name>.mjs`，将 `module` 设为 `"./providers/<name>.mjs"`，并导出 `authorize(context, operation)`。该函数按受支持的授权流程核对当前账号、BM 和操作范围，返回临时 bearer 或 `null`。`verifyIdentity` 的上下文初始为空，后续调用使用它核实的身份。工作台只加载该目录内随安装包分发的模块。
+正常工作台在首次需要真实授权时读取 `config/authorization.json`。默认来源为 `chrome.storage.local`。扩展受信任页面通过 `runtime-config.mjs` 的 `setGraphConnection`、`getGraphConnectionInfo`、`clearGraphConnection` 设置、查看或清除本机连接。核验成功后，后续业务请求绑定已核实的账号和 BM。原有部署也可以通过授权配置选择随包提供的 `./providers/<name>.mjs`，继续导出 `authorize(context, operation)`。

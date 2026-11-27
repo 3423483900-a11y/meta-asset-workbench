@@ -167,13 +167,14 @@ export function openAcceptWorkbench({adapter,context,sessionSignal,storage = glo
         record.state = 'rejected';
         record.message = '协议接受遭拒 · '+response.message;
       }
-    } else if (scopeMatches(record,response.data) && textId(response.data.receiptId) &&
+    } else if (scopeMatches(record,response.data) && (response.data.acknowledged === true || textId(response.data.receiptId)) &&
       ['accepted','rejected'].includes(response.data.status)) {
       const {status,receiptId}=response.data;
-      record.receiptMessage = (status==='accepted'?'已收到整份协议的接受回执':'已收到协议的明确拒绝回执')+' · '+receiptId;
+      record.receiptMessage = (status==='accepted'?'已收到整份协议的接受回执':'已收到协议的明确拒绝回执')+
+        (receiptId ? ' · '+receiptId : '');
       if (!record.verifiedState) {
         record.state=status;
-        record.receiptId=receiptId;
+        if (receiptId) record.receiptId=receiptId;
         record.message=record.receiptMessage;
       }
     } else record.receiptMessage = '回执缺少可核实的协议身份或结果';

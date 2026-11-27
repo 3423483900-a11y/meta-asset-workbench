@@ -26,3 +26,7 @@ Blocked by: 无
 - [ ] **归档。** 将写前、回执、写后脱敏证据与错误样本分别编号，在[写契约占位](../prototype-write-contracts.json)登记有依据的正例及错误映射。未核实字段保留 `null`。线上配置限于平台文档支持的操作和版本。[规格](../spec.md) · [ADR-0002](../../../docs/adr/0002-operation-identifiers.md) · [ADR-0003](../../../docs/adr/0003-serial-queue.md)
 
 ## Comments
+
+2026-11-27。操作员报告的第三方分配模板与 Meta 公开指南均指向像素的 `shared_accounts` 关系。指南示例使用 `ad_account`，官方 Python SDK 24.0.0 的写方法使用 `account_id`，读方法支持按 `business` 查询关联。联调需记录实际使用的版本、参数及回查范围。[Meta 像素分享指南](https://developers.facebook.com/docs/business-management-apis/business-asset-management/guides/business-pixel-sharing/) · [Meta SDK 的读写方法](https://github.com/facebook/facebook-python-business-sdk/blob/24.0.0/facebook_business/adobjects/adspixel.py#L574-L633)
+
+取证需使用 Ew011 名下可操作的广告账户，先核实 B 对 P1 的投放权限及选定账户与 P1 尚未关联。C1 在上次观察中已停用，本轮未重查。分配回执和写后关联须对应写前的同一像素与账户。如果使用获准的其他测试账户，另记脱敏编号。[候选契约](../prototype-write-contracts.json)

@@ -132,7 +132,7 @@ test('2 × 2 分配跳过已有关系，串行提交。三字段回执和独立�
     maximum = Math.max(maximum,++inFlight);
     await release.promise;
     --inFlight;
-    return i.pixelId === '32' && i.adAccountId === '42' ? ok({...i,receiptId:'r'}) : original(i);
+    return i.pixelId === '32' && i.adAccountId === '42' ? ok({...i,acknowledged:true}) : original(i);
   };
   h.model.confirm(result);
   assert.throws(()=>h.model.confirm(result));
@@ -160,6 +160,8 @@ test('2 × 2 分配跳过已有关系，串行提交。三字段回执和独立�
   assert.equal(h.batch().items[1].receiptId,'receipt-31.42');
   assert.match(h.batch().items[1].reason,/已关联/);
   assert.match(h.batch().items[3].reason,/待核验/);
+  assert.equal(h.batch().items[3].acknowledged,true);
+  assert.equal(h.batch().items[3].receiptId,undefined);
   const another = await h.model.review(['42']);
   assert.equal(another.sendCount,0);
   assert.match(another.rows[1].reason,/回查/);

@@ -55,6 +55,8 @@
 
 以下两项是后台源码中可直接核对的厂商站点常量。安装包还包含 `businesspixelUrl`、`getPixelListBatch`、`getBmuserListUrl`、`businessAdaccountUrl`、`SharePixelUrl` 和 `removePixelUrl` 等名称。常量存在与操作成功分别取证。当前没有使用这些常量产生的 P1 分享回执。
 
+2026-11-27 补记。操作员报告在 fbspider 3.4 另发现通用请求转发分支、伙伴授权与邀请接受的分类项，以及广告账户分配的地址模板。这为首跳之后的去向提供了源码线索。尚无此次 Dsa012 向 Ew011 分享 P1 的业务回执，也无证据将上述分类项与这份像素协议对应。原型配置另列出 Meta 公开文档描述的三项候选操作；线上证据编号仍待填写。[候选契约](prototype-write-contracts.json) · [Meta 像素分享指南](https://developers.facebook.com/docs/business-management-apis/business-asset-management/guides/business-pixel-sharing/)
+
 ```js
 siteOrigin:"https://fbspider.com"
 apiOrigin:"https://api.fbspider.com"

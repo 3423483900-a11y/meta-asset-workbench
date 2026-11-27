@@ -1,4 +1,37 @@
 {
+  "documented_candidates": {
+    "source": "https://developers.facebook.com/docs/business-management-apis/business-asset-management/guides/business-pixel-sharing/",
+    "sdk_reference": "https://github.com/facebook/facebook-python-business-sdk/blob/24.0.0/facebook_business/adobjects/adspixel.py",
+    "evidence_level": "official_reference_only",
+    "operations": {
+      "sharePixel": {
+        "ticket": "01",
+        "method": "POST",
+        "path": "/{pixel_id}/agencies",
+        "target_parameter": "business",
+        "permission_parameter": "permitted_tasks",
+        "proposed_v1_tasks": ["ADVERTISE", "ANALYZE"],
+        "pending_request_field": "pending_request_id",
+        "relationship_read_candidate": "GET /{pixel_id}/agencies",
+        "read_scope": "伙伴关系。仅出现 BM 不能证明 B 已获每项所需投放权限。"
+      },
+      "acceptAgreement": {
+        "ticket": "02",
+        "method": "POST",
+        "path": "/{request_id}",
+        "decision_parameter": "request_status",
+        "request_id_scope": "接收方已核实包含本次像素的待接受共享协议"
+      },
+      "assignPixel": {
+        "ticket": "03",
+        "method": "POST",
+        "path": "/{pixel_id}/shared_accounts",
+        "parameter_note": "指南示例使用 ad_account，Meta Python Business SDK 24.0.0 的 create_shared_account 使用 account_id，两者均传 business。实际参数与响应需按部署版本核验。",
+        "association_read_candidate": "GET /{pixel_id}/shared_accounts",
+        "read_scope": "SDK 的 get_shared_accounts 接受 business。按 BM 与业务编号核对返回的广告账户，并保留读取范围。"
+      }
+    }
+  },
   "unverified_write_contract": [
     {
       "operation": "像素分享",

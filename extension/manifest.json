@@ -13,5 +13,6 @@
   "action": {
     "default_title": "打开像素资产工作台"
   },
-  "permissions": ["storage"]
+  "permissions": ["storage"],
+  "host_permissions": ["https://graph.facebook.com/*"]
 }

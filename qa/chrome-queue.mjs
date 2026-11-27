@@ -11,6 +11,13 @@ await withWorkbench(extension, async open => {
   await waitFor('批次演练入口',()=>page.evaluate("Boolean(document.getElementById('start') && globalThis.document.body.dataset.ready)"));
   await act('start','.click()');
   await waitFor('首项提交',()=>page.evaluate("document.getElementById('sent').textContent !== '0'"));
+  assert.equal(await page.evaluate(`(async () => {
+    const prefix = 'pixel.batch.v1.fixture.70001.80001.assign.';
+    const index = (await chrome.storage.local.get(prefix+'ids'))[prefix+'ids'];
+    const key = prefix + index[0];
+    const record = (await chrome.storage.local.get(key))[key];
+    return record.items[0].pixelId === '81001' && record.items[0].sentAt > 0;
+  })()`), true, '首个已发项须落入当前账号和 BM 的 Chrome 批次记录');
   await page.evaluate("(()=>{const copy=document.createElement('iframe');copy.id='duplicate';copy.src=location.href;document.body.append(copy)})()");
   await waitFor('重复打开时第二个宿主只能查看',()=>page.evaluate(
     "document.querySelector('#duplicate').contentDocument?.getElementById('progress')?.innerText.includes('另一工作台') && document.querySelector('#duplicate').contentDocument.getElementById('start').disabled"));

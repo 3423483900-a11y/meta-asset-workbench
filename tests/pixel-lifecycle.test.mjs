@@ -44,8 +44,8 @@ test('分享新像素后，B 接受整份共享协议并核实广告账户分配
   const writes = ['sharePixel', 'acceptAgreement', 'assignPixel'];
   const live = await readJSON('config/live-writes.json');
   for (const name of writes) {
-    assert.equal(live.operations[name], null);
-    assert.equal(environment.adapterFor('live').availability(name).code, 'CONTRACT_UNCONFIGURED');
+    assert.equal(live.operations[name]?.documented, true);
+    assert.equal(environment.adapterFor('live').availability(name).ok, true);
   }
 
   async function openSide(role) {

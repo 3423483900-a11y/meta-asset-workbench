@@ -12,9 +12,35 @@ export function requiredContracts(adapter, operations) {
   return {ok:true};
 }
 
+// These profiles interpret Graph wire responses as specific domain evidence.
+// A path change must not accidentally reuse another operation's normalizer.
+const profiles = new Map([
+  ['sharePixel', ['{pixelId}/agencies', 'POST', {targetBmId:'business'}, {permitted_tasks:['ADVERTISE','ANALYZE']}]],
+  ['readShareEvidence', ['{pixelId}/agencies', 'GET', {}, {fields:'id'}]],
+  ['acceptAgreement', ['{agreementId}', 'POST', {}, {request_status:'APPROVE'}]],
+  ['assignPixel', ['{pixelId}/shared_accounts', 'POST', {targetBmId:'business',adAccountId:'account_id'}, {}]],
+  ['readAssignmentRelation', ['{pixelId}/shared_accounts', 'GET', {targetBmId:'business'}, {fields:'account_id'}]]
+]);
+
+function matchesFields(value, expected) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  return Object.keys(value).length === Object.keys(expected).length &&
+    Object.entries(expected).every(([key, field]) => Object.hasOwn(value, key) &&
+      JSON.stringify(value[key]) === JSON.stringify(field));
+}
+
+function documentedProfile(operation, contract) {
+  const profile = profiles.get(operation);
+  if (!profile || contract.profile !== operation || contract.documented !== true) return false;
+  const [path, method, names, constants] = profile;
+  return contract.path.join('/') === path && contract.method === method &&
+    contract.params.length === Object.keys(names).length && Object.keys(names).every(k => contract.params.includes(k)) &&
+    matchesFields(contract.paramNames ?? {}, names) && matchesFields(contract.constants ?? {}, constants);
+}
+
 const privateFields = new Set(['doc_id', 'fb_api_req_friendly_name', 'access_token', 'fb_dtsg', 'graphql', 'api']);
-function supported(contract, method) {
-  if (!contract || contract.verified !== true || contract.method !== method) return false;
+function supported(operation, contract, method) {
+  if (!contract || contract.method !== method) return false;
   if (!/^https:\/\/developers\.facebook\.com\/docs\//.test(contract.documentation)) return false;
   if (!/^v\d+\.\d+$/.test(contract.apiVersion) || !Array.isArray(contract.path) || !contract.path.length) return false;
   if (!contract.path.every(part => /^(\w+|\{\w+\})$/.test(part) && !privateFields.has(part))) return false;
@@ -22,7 +48,9 @@ function supported(contract, method) {
   const names=contract.paramNames;
   if (names!==undefined && (!names || typeof names!=='object' || Array.isArray(names) ||
       !Object.entries(names).every(([key,name])=>contract.params.includes(key) && fieldName(name)))) return false;
-  return !Object.keys(contract).some(key => privateFields.has(key)) && Array.isArray(contract.responsePath) &&
+  const recognized = contract.profile || contract.documented || contract.constants
+    ? documentedProfile(operation, contract) : contract.verified === true;
+  return recognized && !Object.keys(contract).some(key => privateFields.has(key)) && Array.isArray(contract.responsePath) &&
     contract.responsePath.every(fieldName) && (contract.responseFields === undefined || validFields(contract.responseFields));
 }
 
@@ -42,7 +70,7 @@ export class ContractTransportAdapter {
     }
     if (source && source.version !== 1) return failure('CONTRACT_VERSION_MISMATCH', '契约版本不匹配');
     const contract = source?.operations[operation];
-    if (this.mode !== 'fixture' && (this.mode !== 'live' || !supported(contract, source === this.reads ? 'GET' : 'POST'))) {
+    if (this.mode !== 'fixture' && (this.mode !== 'live' || !supported(operation, contract, source === this.reads ? 'GET' : 'POST'))) {
       return failure('CONTRACT_UNCONFIGURED', '契约未配置');
     }
     return contract ? { ok: true, data: contract } : failure('CONTRACT_UNCONFIGURED', '契约未配置');

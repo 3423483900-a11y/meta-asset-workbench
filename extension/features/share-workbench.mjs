@@ -11,6 +11,25 @@ const samePair = (data,input) => data?.sourceBmId === input.sourceBmId &&
   data.targetBmId === input.targetBmId && data.pixelId === input.pixelId;
 const openedQueues = new WeakSet();
 
+function priorRelationship(data,input) {
+  if (!samePair(data,input)) return;
+  const pending = data.pendingAgreement;
+  if (pending?.status === 'pending' && pending.sourceBmId === input.sourceBmId &&
+      pending.targetBmId === input.targetBmId && businessId(pending.agreementId)) {
+    return {sourceBmId:input.sourceBmId,targetBmId:input.targetBmId,status:'pending',requestId:pending.agreementId};
+  }
+  // A pixel missing from an agency or request list cannot establish absence of a BM relationship.
+  const relation = data.priorRelationship;
+  if (relation?.sourceBmId === input.sourceBmId && relation.targetBmId === input.targetBmId &&
+      relation.status === 'pending' && businessId(relation.requestId) && pending === null) {
+    return {sourceBmId:input.sourceBmId,targetBmId:input.targetBmId,status:'pending',requestId:relation.requestId};
+  }
+  if (relation?.sourceBmId === input.sourceBmId && relation.targetBmId === input.targetBmId &&
+      relation.status === 'none' && relation.requestId == null && pending === null) {
+    return {sourceBmId:input.sourceBmId,targetBmId:input.targetBmId,status:'none'};
+  }
+}
+
 function classify(data,input) {
   if (!samePair(data,input)) return {state:'unverified',reason:'权限待核验 · 证据未对应来源、目标和像素业务编号'};
   const permissions = data.permissions ?? {};
@@ -72,16 +91,38 @@ export function openShareWorkbench({adapter,context,sessionSignal,...options}) {
     if (result.state === 'pending') return {kind:'success',reason:result.reason,checked:true,recheck:true};
     return {kind:'unknown',reason:'A 端暂无法核验 · '+result.reason,checked:true,recheck:true};
   }
-  async function submit(row) {
+  async function refreshBeforeSubmit(row) {
     const input = inputFor(row);
-    const response = await adapter.execute('sharePixel',{...input,permissions:Object.keys(rights)},context,{signal:sessionSignal});
+    const read = await adapter.execute('readShareEvidence',input,context,{signal:sessionSignal});
+    if (!read.ok) {
+      pauseOnError(read);
+      return read;
+    }
+    const result = classify(read.data,input);
+    if (result.state !== 'missing') return {ok:true,skipReason:result.reason,recheck:result.state !== 'granted'};
+    return {ok:true,submitContext:priorRelationship(read.data,input)};
+  }
+  function beforeSubmit(row) {
+    const gate = availability();
+    // Older batches may still contain the preview itself. Only use it as a refresh marker.
+    return gate.ok && (row.refreshRelationship || row.priorRelationship) ? refreshBeforeSubmit(row) : gate;
+  }
+  async function submit(row,_context,currentRelationship) {
+    const input = inputFor(row);
+    const payload = {...input,permissions:Object.keys(rights)};
+    if (currentRelationship) payload.priorRelationship = currentRelationship;
+    const response = await adapter.execute('sharePixel',payload,context,{signal:sessionSignal});
     if (!response.ok) return transportError(response);
-    if (!samePair(response.data,input) || typeof response.data.receiptId !== 'string' || !response.data.receiptId.trim())
+    const data = response.data;
+    if (samePair(data,input) && data.acknowledged === true) {
+      return {kind:'receipt',acknowledged:true,shareOutcome:data.outcome,pendingRequestId:data.pendingRequestId};
+    }
+    if (!samePair(data,input) || typeof data.receiptId !== 'string' || !data.receiptId.trim())
       return {kind:'unknown',reason:'回执未能对应本项分享，结果待核验'};
     return {kind:'receipt',receiptId:response.data.receiptId};
   }
   const queue = openBatchQueue({context,sessionSignal,...options,kind:'share',platformStops:adapter.platformStops,
-    beforeSubmit:availability,submit,check,checkSource});
+    beforeSubmit,submit,check,checkSource});
   function waitMessage() {
     const wait=queue.snapshot().platformWait;
     return wait && (wait.reason+' · 请等待至 '+new Date(wait.retryAt).toLocaleString('zh-CN'));
@@ -163,7 +204,9 @@ export function openShareWorkbench({adapter,context,sessionSignal,...options}) {
       if (!response.ok && pauseOnError(response)) return denied(response.message);
       const result = response.ok ? classify(response.data,input) : {state:'unverified',reason:'权限待核验 · '+response.message};
       const reserved = result.state === 'missing' && queue.pendingReason(pixel.pixelId,targetBmId,correction?.id);
+      const prior = result.state === 'missing' && priorRelationship(response.data,input);
       rows.push({...pixel,targetId:targetBmId,status:result.state === 'missing' && !reserved ? 'queued':'skipped',reason:reserved || result.reason,
+        ...(prior ? {refreshRelationship:true} : {}),
         recheck:['pending','unverified'].includes(result.state),checkedAt:options.clock?.now() ?? Date.now()});
     }
     const sendCount = rows.filter(row => row.status === 'queued').length;

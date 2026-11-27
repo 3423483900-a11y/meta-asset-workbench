@@ -1,4 +1,4 @@
 {
   "version": 1,
-  "module": null
+  "source": "chrome.storage.local"
 }

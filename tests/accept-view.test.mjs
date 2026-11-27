@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {setImmediate as settle} from 'node:timers/promises';
-import {readFile} from 'node:fs/promises';
 import {ContractTransportAdapter} from '../extension/contract-adapter.mjs';
 import feature from '../extension/features/accept.mjs';
 
@@ -57,8 +56,7 @@ async function appFor(t, {mode = 'fixture'} = {}) {
     apiVersion:'v1.0',path:['example'],params:[],responsePath:[]};
   const reads = Object.fromEntries(['listPendingAgreements','listAgreementAssets','readAgreementStatus','readReceiverPermissions']
     .map(name => [name,read]));
-  const writes = mode === 'fixture' ? {version:1,operations:{acceptAgreement:{}}} :
-    JSON.parse(await readFile(new URL('../extension/config/live-writes.json',import.meta.url)));
+  const writes = {version:1,operations:{acceptAgreement:mode === 'fixture' ? {} : null}};
   let accepted = false;
   const adapter = new ContractTransportAdapter({mode,reads:{version:1,operations:reads},writes,
     async transport({operation,input}) {

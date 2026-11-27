@@ -1,6 +1,53 @@
 {
   "version": 1,
   "operations": {
-    "verifyIdentity": null
+    "verifyIdentity": {
+      "verified": true,
+      "documentation": "https://developers.facebook.com/docs/graph-api/reference/user/",
+      "apiVersion": "v24.0",
+      "method": "GET",
+      "path": [
+        "me"
+      ],
+      "params": [],
+      "responsePath": []
+    },
+    "readShareEvidence": {
+      "documented": true,
+      "documentation": "https://developers.facebook.com/docs/business-management-apis/business-asset-management/guides/business-pixel-sharing/",
+      "apiVersion": "v24.0",
+      "profile": "readShareEvidence",
+      "method": "GET",
+      "path": [
+        "{pixelId}",
+        "agencies"
+      ],
+      "params": [],
+      "constants": {
+        "fields": "id"
+      },
+      "responsePath": []
+    },
+    "readAssignmentRelation": {
+      "documented": true,
+      "documentation": "https://developers.facebook.com/docs/business-management-apis/business-asset-management/guides/business-pixel-sharing/",
+      "apiVersion": "v24.0",
+      "profile": "readAssignmentRelation",
+      "method": "GET",
+      "path": [
+        "{pixelId}",
+        "shared_accounts"
+      ],
+      "params": [
+        "targetBmId"
+      ],
+      "paramNames": {
+        "targetBmId": "business"
+      },
+      "constants": {
+        "fields": "account_id"
+      },
+      "responsePath": []
+    }
   }
 }

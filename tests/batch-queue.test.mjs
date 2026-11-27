@@ -87,6 +87,22 @@ function host(overrides = {}) {
   return { queue, calls, checks, replies, options, batch, clock: options.clock };
 }
 
+test('a platform stop during a pending read pauses the unsent row even without a stop observer', async () => {
+  const gate = Promise.withResolvers();
+  let current, gates=0;
+  const h = host({platformStops:{current:()=>current},beforeSubmit:()=>{ gates++; return gate.promise; }});
+  await h.queue.ready;
+  h.queue.start([pairs[0]]);
+  current = {message:'需要重新核实身份'};
+  gate.resolve({ok:true});
+  await settle();
+  assert.equal(gates,1);
+  assert.equal(h.calls.length,0);
+  assert.equal(h.batch().status,'paused');
+  assert.equal(h.batch().items[0].sentAt,undefined);
+  assert.equal(h.batch().items[0].status,'queued');
+});
+
 test('confirmed pairs submit one at a time, waiting 2–5 seconds from each reply', async () => {
   const random = [0, 1];
   const h = host({random: () => random.shift()});

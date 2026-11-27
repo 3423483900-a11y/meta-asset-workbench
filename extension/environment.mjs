@@ -1,25 +1,24 @@
 import { ContractTransportAdapter, failure } from './contract-adapter.mjs';
 import { createGraphTransport } from './graph-transport.mjs';
+import { createRuntimeTransport } from './runtime-config.mjs';
 
 export async function createEnvironment({
-  readJSON, features = [], liveTransport, fetchImpl,
+  readJSON, features = [], liveTransport, fetchImpl, storageArea = globalThis.chrome?.storage?.local,
   importProvider = path => import(new URL(path, import.meta.url).href)
 }) {
   let provider;
-  async function loadProvider() {
+  async function loadTransport() {
     const config = await readJSON('config/authorization.json');
+    if (config?.version === 1 && config.source === 'chrome.storage.local') return createRuntimeTransport({storageArea, fetchImpl});
     if (config?.version !== 1 || typeof config.module !== 'string' ||
         !/^\.\/providers\/[\w-]+\.mjs$/.test(config.module)) return null;
     const module = await importProvider(config.module);
-    return typeof module.authorize === 'function' ? module.authorize : null;
+    return typeof module.authorize === 'function' ? createGraphTransport({fetchImpl, authorize:module.authorize}) : null;
   }
-  const onlineTransport = liveTransport ?? createGraphTransport({
-    fetchImpl,
-    async authorize(context, operation) {
-      provider ??= loadProvider();
-      const authorize = await provider;
-      return authorize ? authorize(context, operation) : null;
-    }
+  const onlineTransport = liveTransport ?? (async request => {
+    provider ??= loadTransport().catch(() => null);
+    const transport = await provider;
+    return transport ? transport(request) : failure('AUTH_MISSING','缺少当前身份的授权');
   });
   const isMap = value => value && typeof value === 'object' && !Array.isArray(value);
   async function load(name, shape) {

@@ -1,5 +1,6 @@
 import { createEnvironment } from './environment.mjs';
 import { WorkbenchSession } from './session.mjs';
+import { CONNECTION_KEY, ENVIRONMENT_KEY, loadPreferences } from './runtime-config.mjs';
 
 const byId = id => document.getElementById(id);
 const readJSON = async path => {
@@ -26,13 +27,13 @@ async function loadFeatures() {
 }
 
 async function start() {
+  const storageArea = chrome.storage.local;
+  await storageArea.setAccessLevel({accessLevel:'TRUSTED_CONTEXTS'});
   const features = await loadFeatures();
-  const environment = await createEnvironment({readJSON, features});
+  const environment = await createEnvironment({readJSON, features, storageArea});
   const session = new WorkbenchSession(environment.adapterFor);
-  const prefsKey = 'pixel.workbench.environment.v1';
   const settings = ['mode', 'identity', 'scenario'];
-  let prefs;
-  try { prefs = JSON.parse(localStorage.getItem(prefsKey)); } catch { prefs = null; }
+  const prefs = await loadPreferences(storageArea, localStorage);
   for (const id of settings) {
     const control = byId(id);
     if ([...control.options].some(option => option.value === prefs?.[id])) control.value = prefs[id];
@@ -98,7 +99,7 @@ async function start() {
     const role = byId('identity').value;
     const scenario = byId('scenario').value;
     const checking = session.verify({mode, role, scenario}, lifecycle.signal);
-    localStorage.setItem(prefsKey, JSON.stringify({mode, identity: role, scenario}));
+    const saved = storageArea.set({[ENVIRONMENT_KEY]:{mode, identity:role, scenario}});
     navigate(null, false);
     identityPanel();
     const status = byId('verification-status');
@@ -108,7 +109,7 @@ async function start() {
     byId('verify').disabled = true;
     byId('fixture-controls').hidden = mode !== 'fixture';
     byId('mode-badge').textContent = mode === 'fixture' ? '测试模式 · 本地样本' : '真实模式';
-    const result = await checking;
+    const [result] = await Promise.all([checking,saved]);
     if (lifecycle.signal.aborted) return;
     byId('verify').disabled = false;
     status.dataset.state = result.ok ? 'verified' : 'error';
@@ -123,6 +124,9 @@ async function start() {
   byId('home').addEventListener('click', () => navigate(null));
   for (const id of settings) byId(id).addEventListener('change', () => verify());
   byId('verify').addEventListener('click', () => verify());
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && Object.hasOwn(changes, CONNECTION_KEY) && currentMode() === 'live') verify();
+  });
   window.addEventListener('pagehide', () => { view?.abort(); sessionLife?.abort(); });
   window.addEventListener('pageshow', event => { if (event.persisted) verify(true); });
   await verify(true);

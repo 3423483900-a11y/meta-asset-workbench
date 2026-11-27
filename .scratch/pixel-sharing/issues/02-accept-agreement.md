@@ -19,3 +19,5 @@ Blocked by: 无
 - [ ] **归档。** 将两份完整快照、接受回执和逐像素核验表关联为一组脱敏证据，在[写契约占位](../prototype-write-contracts.json)登记已验证结果和正例证据编号，未知字段保留 `null`。跨端比对使用像素业务编号。线上配置限于平台文档支持的操作和版本。[规格](../spec.md) · [ADR-0002](../../../docs/adr/0002-operation-identifiers.md)
 
 ## Comments
+
+2026-11-27。操作员描述的现有流程由 B 管理员在 Meta BM 审核待接受记录。源码中的邀请接受分类还缺少与像素共享协议对应的样本。公开指南支持由接收方管理员审批共享请求。联调时按双方 BM、请求编号及完整资产清单认定协议，先确认 P1 在其中。已有待接受协议可能因 A 的分享而增加像素，须保存接受前两次完整快照，并在清单变化时再次确认。取得接受回执后，在 B 端逐个核验最后确认清单中的像素权限。若 01 直接授权，可用 B 名下另一份已获准用于测试的纯像素待接受协议独立验收本票。[候选契约](../prototype-write-contracts.json) · [Meta 像素分享指南](https://developers.facebook.com/docs/business-management-apis/business-asset-management/guides/business-pixel-sharing/)

@@ -1,8 +1,64 @@
 {
   "version": 1,
   "operations": {
-    "sharePixel": null,
-    "acceptAgreement": null,
-    "assignPixel": null
+    "sharePixel": {
+      "documented": true,
+      "documentation": "https://developers.facebook.com/docs/business-management-apis/business-asset-management/guides/business-pixel-sharing/",
+      "apiVersion": "v24.0",
+      "profile": "sharePixel",
+      "method": "POST",
+      "path": [
+        "{pixelId}",
+        "agencies"
+      ],
+      "params": [
+        "targetBmId"
+      ],
+      "paramNames": {
+        "targetBmId": "business"
+      },
+      "constants": {
+        "permitted_tasks": [
+          "ADVERTISE",
+          "ANALYZE"
+        ]
+      },
+      "responsePath": []
+    },
+    "acceptAgreement": {
+      "documented": true,
+      "documentation": "https://developers.facebook.com/docs/business-management-apis/business-asset-management/guides/business-pixel-sharing/",
+      "apiVersion": "v24.0",
+      "profile": "acceptAgreement",
+      "method": "POST",
+      "path": [
+        "{agreementId}"
+      ],
+      "params": [],
+      "constants": {
+        "request_status": "APPROVE"
+      },
+      "responsePath": []
+    },
+    "assignPixel": {
+      "documented": true,
+      "documentation": "https://developers.facebook.com/docs/business-management-apis/business-asset-management/guides/business-pixel-sharing/",
+      "apiVersion": "v24.0",
+      "profile": "assignPixel",
+      "method": "POST",
+      "path": [
+        "{pixelId}",
+        "shared_accounts"
+      ],
+      "params": [
+        "targetBmId",
+        "adAccountId"
+      ],
+      "paramNames": {
+        "targetBmId": "business",
+        "adAccountId": "account_id"
+      },
+      "responsePath": []
+    }
   }
 }

@@ -39,7 +39,7 @@ test('从 A 切到 B 后显示各自核实的账号和 BM，授权缺失、失�
     assert.equal(session.context, null);
     assert.equal((await session.adapter.execute('probe', {}, b.context)).code, 'IDENTITY_UNVERIFIED');
   }
-  assert.equal((await session.verify({mode:'live', role:'A'})).code, 'CONTRACT_UNCONFIGURED');
+  assert.equal((await session.verify({mode:'live', role:'A'})).code, 'AUTH_MISSING');
   assert.equal(session.context, null);
 });
 

@@ -3,6 +3,8 @@ import {el} from './controls.js';
 const batchLabels = {running:'执行中',paused:'已暂停','target-missing':'已停止发送',
   'source-restricted':'来源 BM 分享受限',finished:'执行结束',abandoned:'已放弃未执行项'};
 const itemLabels = {queued:'未提交','in-flight':'进行中',unknown:'结果待核验',success:'已处理',failed:'失败',skipped:'已跳过',abandoned:'已放弃'};
+const shareOutcomes = {direct:'直接共享','merged-pending':'并入已有待接受协议','new-pending':'新建待接受协议',
+  'pending-unclassified':'已有待处理请求，是否新建待核验'};
 const button = (text,action) => el('button',{type:'button',onclick:action},text);
 const time = stamp => new Date(stamp).toLocaleString('zh-CN',{hour12:false});
 
@@ -10,9 +12,9 @@ const time = stamp => new Date(stamp).toLocaleString('zh-CN',{hour12:false});
 export function renderBatchProgress(root, queue, {signal,onCorrectTarget,batchId}={}) {
   const paint = () => {
     if (signal?.aborted) return;
-    const {batches,hasOtherPaused,busy} = queue.snapshot();
+    const {batches,hasOtherPaused,busy,restoreError} = queue.snapshot();
     const view = document.createDocumentFragment();
-    if (busy) view.append(el('p',{class:'progress-note',role:'status'},'同一批次正在另一工作台打开，当前只可查看进度。'));
+    if (restoreError || busy) view.append(el('p',{class:'progress-note',role:'status'},restoreError || '同一批次正在另一工作台打开，当前只可查看进度。'));
     if (hasOtherPaused) view.append(el('p',{class:'progress-note'},'另一个账号或 BM 有暂停的批次。当前身份可新建批次。'));
     const visible = batches.filter(batch => !batchId || batch.id === batchId).reverse();
     if (!visible.length) view.append(el('p',{},'当前身份暂无批次。'));
@@ -32,6 +34,8 @@ export function renderBatchProgress(root, queue, {signal,onCorrectTarget,batchId
       const rows=batch.items.map(row=>el('tr',{},
         el('td',{},row.pixelId),el('td',{},row.targetId),
         el('td',{},el('strong',{},itemLabels[row.status]??row.status),row.reason?el('div',{},row.reason):null,
+          shareOutcomes[row.shareOutcome]?el('div',{},'分享回执 · '+shareOutcomes[row.shareOutcome]+
+            (row.pendingRequestId?' · '+row.pendingRequestId:'')):null,
           Number.isFinite(row.checkedAt)?el('small',{},'最近核验 '+time(row.checkedAt)):null)));
       view.append(el('article',{class:'flow-progress-card'},
         el('h3',{},(batch.kind==='share'?'BM 间分享':'广告账户分配')+' · '+(batchLabels[batch.status]??batch.status)),
