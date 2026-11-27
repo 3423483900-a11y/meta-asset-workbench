@@ -23,7 +23,7 @@ function changes(before,after) {
   const old = new Set(before.assets.map(label));
   const current = new Set(after.assets.map(label));
   return [
-    ...[...old].filter(value => !current.has(value)).map(value => '原清单 · ' + value),
+    ...[...old].filter(value => after.fullAgreement && !current.has(value)).map(value => '原清单 · ' + value),
     ...[...current].filter(value => !old.has(value)).map(value => '新清单 · ' + value)
   ];
 }
@@ -79,6 +79,7 @@ export function openAcceptWorkbench({adapter,context,sessionSignal,storage = glo
     if (status.data.status !== 'pending') return {...review,message:'这份协议当前无法核实为待接受，请刷新协议列表。'};
     const assets = await readAssetList({adapter,context,kind:'agreementAssets',filters:{agreementId},signal});
     review.assets = assets.items;
+    review.fullAgreement = assets.fullAgreement;
     const previous = get(agreementId);
     const gate = availability();
     const issue = assetProblem(assets) || (previous && '已有提交记录，请在进度明细中核验。') ||
@@ -110,12 +111,17 @@ export function openAcceptWorkbench({adapter,context,sessionSignal,storage = glo
         record.message = '结果待核验 · '+response.message;
       } else if (scopeMatches(record,response.data) && ['accepted','rejected'].includes(response.data.status)) {
         record.state = response.data.status;
+        record.verifiedState = record.state;
         record.message = record.state === 'accepted' ? '回查已确认整份协议已接受' : '回查已确认协议被拒绝';
         if (textId(response.data.receiptId)) record.receiptId = response.data.receiptId;
       } else record.message = '结果待核验 · 回查尚未确认协议接受或拒绝';
       save(record);
     }
     if (record.state !== 'accepted') return record;
+    for (const pixel of record.pixels) {
+      if (!pixel.permissions) pixel.reason = '已接受，待验证';
+    }
+    save(record);
     for (const pixel of record.pixels) {
       const evidence = await readReceiverPermissions({adapter,context,pixelId:pixel.pixelId,signal:sessionSignal});
       if (sessionSignal?.aborted) return get(record.agreementId);
@@ -155,22 +161,22 @@ export function openAcceptWorkbench({adapter,context,sessionSignal,storage = glo
     if (sessionSignal?.aborted) return record;
     if (!response.ok) {
       record.receiptMessage = response.message;
-      if (response.code === 'AGREEMENT_REJECTED') {
+      if (response.code === 'AGREEMENT_REJECTED' && !record.verifiedState) {
         record.state = 'rejected';
         record.message = '协议接受遭拒 · '+response.message;
       }
     } else if (scopeMatches(record,response.data) && textId(response.data.receiptId) &&
       ['accepted','rejected'].includes(response.data.status)) {
-      record.state = response.data.status;
-      record.receiptId = response.data.receiptId;
-      record.receiptMessage = record.state === 'accepted' ? '已收到整份协议的接受回执' : '已收到协议的明确拒绝回执';
-      record.message = record.receiptMessage;
+      const {status,receiptId}=response.data;
+      record.receiptMessage = (status==='accepted'?'已收到整份协议的接受回执':'已收到协议的明确拒绝回执')+' · '+receiptId;
+      if (!record.verifiedState) {
+        record.state=status;
+        record.receiptId=receiptId;
+        record.message=record.receiptMessage;
+      }
     } else record.receiptMessage = '回执缺少可核实的协议身份或结果';
-    if (record.state === 'accepted') {
-      for (const pixel of record.pixels) if (!pixel.granted) pixel.reason = '已接受，待验证';
-    }
     save(record);
-    if (!response.ok && globalErrors.has(response.code)) return record;
+    if (record.verifiedState || (!response.ok && globalErrors.has(response.code))) return record;
     return check(record);
   }
   async function confirm(review,{signal} = {}) {

@@ -192,3 +192,56 @@ test('未配置写契约、无效身份、跨业务证据均不可作为接受�
     assert.equal(evidence.granted,false);
   }
 });
+
+test('写前续页失败时保留已读资产，未知的后页不能被报告为删除',async () => {
+  const f=setup(); const first=await f.review(); f.model.arm(first);
+  f.handlers.listAgreementAssets=({cursor}) => cursor ? {ok:false,code:'READ_FAILED',message:'读取下一页失败'} :
+    {...page([asset('30001')],true,'next'),agreementId:'50001'};
+  const result=await f.model.confirm(first);
+  assert.equal(result.kind,'blocked');
+  assert.match(result.review.message,/读取下一页失败/);
+  assert.deepEqual(result.review.changes,[]);
+  assert.equal(f.writes().length,0);
+});
+
+test('其他工作台已核实接受后，迟到的拒绝回执单独保留，不覆盖协议状态',async()=>{
+  for(const late of [{ok:false,code:'AGREEMENT_REJECTED',message:'本次被拒绝'},
+    {ok:false,code:'RESULT_UNKNOWN',message:'回执未知'},
+    {...identity,status:'rejected',receiptId:'late-rejection'}]){
+    const f=setup(),started=Promise.withResolvers(),delayed=Promise.withResolvers();
+    f.handlers.acceptAgreement=()=>{started.resolve();return delayed.promise;};
+    const review=await f.review(); f.model.arm(review);
+    const sending=f.model.confirm(review);await started.promise;
+    f.handlers.readAgreementStatus=()=>receipt;
+    const observed=await f.open().refresh('50001');
+    assert.equal(observed.state,'accepted');
+    const reads=f.calls.length;
+    delayed.resolve(late);await sending;
+    assert.equal(f.calls.length,reads);
+    const final=f.open().records()[0];
+    assert.equal(final.state,'accepted');assert.equal(final.receiptId,receipt.receiptId);
+    assert.equal(final.pixels[0].granted,true);
+    assert.match(final.receiptMessage,/拒绝|未知/);
+    if(late.receiptId) assert.ok(final.receiptMessage.includes(late.receiptId));
+  }
+});
+
+test('同一协议在两个已打开的工作台同时确认，已发占位仅允许一次发送',async () => {
+  const f=setup(); const other=f.open();
+  const a=await f.review(), b=await other.inspect(agreement);
+  f.model.arm(a); other.arm(b);
+  const outcomes=await Promise.all([f.model.confirm(a),other.confirm(b)]);
+  assert.deepEqual(outcomes.map(r=>r.kind).sort(),['blocked','sent']);
+  assert.equal(f.writes().length,1);
+  const reopened=f.open(); const after=await reopened.inspect(agreement);
+  assert.equal(reopened.arm(after),false);
+});
+
+test('接受回读确认后，首项遇到全局错误时剩余项保留已接受待验证',async () => {
+  const f=setup(); const r=await f.review(); f.model.arm(r);
+  f.handlers.acceptAgreement=()=>{f.handlers.readAgreementStatus=()=>receipt; return {ok:false,code:'RESULT_UNKNOWN',message:'回执断连'};};
+  f.handlers.readReceiverPermissions=()=>({ok:false,code:'RATE_LIMITED',message:'平台限流'});
+  const {record}=await f.model.confirm(r);
+  assert.equal(record.state,'accepted'); assert.equal(f.calls.filter(c=>c.operation==='readReceiverPermissions').length,1);
+  assert.match(record.pixels[1].reason,/已接受，待验证/);
+});

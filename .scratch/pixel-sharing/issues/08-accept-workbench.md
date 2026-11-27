@@ -1,4 +1,5 @@
 Status: ready-for-agent
+Resolution: completed
 Type: task
 Blocked by: 04, 05
 
@@ -18,3 +19,5 @@ Blocked by: 04, 05
 本票以完整代码、交互和测试验收。[02 线上联调补证](02-accept-agreement.md)在有权限的测试资产上补验真实契约、回执和像素权限。依据：[V1 规格](../spec.md)、[状态词表](../../../GLOSSARY.md)、[操作标识配置 ADR](../../../docs/adr/0002-operation-identifiers.md)。
 
 ## Comments
+
+2026-11-27 已完成并通过规范和规格双审查。回查已确认的协议状态与迟到的提交回执分别保留，跨工作台并发确认只发送一次。全套 161 项通过；Chrome 157 已验证混合资产拦截、整份协议接受、逐像素权限及重开后的持久记录。复验命令为 node qa/chrome-accept.mjs。
