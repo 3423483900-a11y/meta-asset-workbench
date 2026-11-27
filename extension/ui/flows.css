@@ -21,3 +21,34 @@
 .flow-toolbar { display:flex; align-items:center; flex-wrap:wrap; gap:10px; margin:12px 0 }
 .flow-drawer button:focus-visible,.flow-table input:focus-visible { outline:3px solid #158b8d; outline-offset:2px }
 @media(max-width:600px) { .flow-drawer-body,.flow-drawer>header,.flow-drawer>footer {padding:16px} }
+
+#feature-root,.flow-drawer { --ui-line:#d6e2dd; --ui-muted:#456460; --ui-accent:#006b61 }
+:is(#feature-root,.flow-drawer) :is(input:not([type=checkbox]),select,textarea) {
+  box-sizing:border-box; min-height:38px; max-width:100%; padding:7px 10px;
+  border:1px solid #b7cbc3; border-radius:6px; color:#163a35; background:white; font:inherit }
+:is(#feature-root,.flow-drawer) input[type=checkbox] { width:16px; height:16px; accent-color:#006b61; cursor:pointer }
+:is(#feature-root,.flow-drawer) button:not(.drawer-close) { padding:7px 13px; border:1px solid #b5c9c0;
+  border-radius:6px; color:#214c45; background:white; font:600 13px/1.55 var(--wb-heading-font); cursor:pointer }
+:is(#feature-root,.flow-drawer) button:not(:disabled):hover { border-color:#508b77; background:#eff8f4 }
+:is(#feature-root,.flow-drawer) :is(button.primary,button.flow-primary) { color:white; background:#006b61; border-color:#006b61 }
+:is(#feature-root,.flow-drawer) :is(button.primary,button.flow-primary):not(:disabled):hover { color:white; background:#00574e }
+:is(#feature-root,.flow-drawer) button:disabled { opacity:.5; cursor:not-allowed }
+.flow-panel { min-width:0; margin:15px 0; padding:18px; background:white; border:1px solid var(--ui-line,#d6e2dd); border-radius:9px }
+.flow-panel h2,.flow-panel h3,.flow-drawer h3 { margin:.25em 0 .7em; font-weight:650 }
+.flow-label { display:grid; gap:5px; margin:.5em 0; color:#456460; font-size:13px }
+.flow-summary { padding:12px 14px; background:#edf6f2; border-left:3px solid #589a82; overflow-wrap:anywhere }
+.flow-hint,.flow-empty { color:var(--ui-muted,#456460) }
+.flow-empty { padding:1.3em; text-align:center }
+.flow-table td { overflow-wrap:anywhere }
+.flow-table tbody tr:hover { background:#f6faf8 }
+.flow-drawer-body,.flow-table-scroll { scrollbar-gutter:stable }
+
+#lookup-form { align-items:end; column-gap:16px }
+#lookup-form label { margin:0 }
+#lookup-scope { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));
+  gap:12px 20px; margin:18px 0 0; padding:15px 0 0; border-top:1px solid var(--ui-line) }
+#lookup-scope dt { color:var(--ui-muted); font-size:12px }
+#lookup-scope dd { margin:2px 0 0; overflow-wrap:anywhere }
+#lookup-status { margin:.5em 0 1em }
+#lookup-evidence { margin-top:12px; font-size:13px }
+#lookup-evidence summary { cursor:pointer }

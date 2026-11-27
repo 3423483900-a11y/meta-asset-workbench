@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "description": "本地测试读取模型，分页与字段结构用于检验业务行为。",
+  "fixture": {"reads": {"listPixels": {}, "listAdAccounts": {}, "listPendingAgreements": {}, "listAgreementAssets": {}}, "writes": {}}
+}

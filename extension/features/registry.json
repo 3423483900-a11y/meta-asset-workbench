@@ -1,1 +1,3 @@
-[]
+[
+  { "module": "./asset-lookup.mjs", "contracts": "./asset-lookup.contracts.json" }
+]
