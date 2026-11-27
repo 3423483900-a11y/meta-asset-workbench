@@ -1,0 +1,167 @@
+{
+  "version": 1,
+  "channel": "browser-session",
+  "reads": {
+    "verifyIdentity": {
+      "channel": "browser-session",
+      "operation": "verifyIdentity",
+      "apiVersion": "v16.0",
+      "method": "GET",
+      "strategy": "graph",
+      "token": "EAAI",
+      "fallbackTokens": ["EAAB", "EAAG"],
+      "path": ["me", "businesses"]
+    },
+    "listPixels": {
+      "channel": "browser-session",
+      "operation": "listPixels",
+      "apiVersion": "v16.0",
+      "method": "GET",
+      "strategy": "graph",
+      "token": "EAAB",
+      "fallbackToken": "EAAI",
+      "path": ["{bmId}", "owned_pixels"]
+    },
+    "listAdAccounts": {
+      "channel": "browser-session",
+      "operation": "listAdAccounts",
+      "apiVersion": "v16.0",
+      "method": "GET",
+      "strategy": "graph",
+      "token": "EAAI",
+      "fallbackTokens": ["EAAB", "EAAG"],
+      "path": ["{bmId}"]
+    },
+    "checkShareSource": {
+      "channel": "browser-session",
+      "operation": "checkShareSource",
+      "apiVersion": "v16.0",
+      "method": "GET",
+      "strategy": "graph",
+      "token": "EAAI",
+      "fallbackTokens": ["EAAB", "EAAG"],
+      "path": ["me", "businesses"]
+    },
+    "checkShareTarget": {
+      "channel": "browser-session",
+      "operation": "checkShareTarget",
+      "apiVersion": "v16.0",
+      "method": "GET",
+      "strategy": "local",
+      "token": "none",
+      "path": []
+    },
+    "readShareEvidence": {
+      "channel": "browser-session",
+      "operation": "readShareEvidence",
+      "apiVersion": "v16.0",
+      "method": "GET",
+      "strategy": "graph",
+      "token": "EAAB",
+      "fallbackTokens": ["EAAG"],
+      "path": ["{pixelId}"]
+    },
+    "listPendingAgreements": {
+      "channel": "browser-session",
+      "operation": "listPendingAgreements",
+      "apiVersion": "v16.0",
+      "method": "GET",
+      "strategy": "graph",
+      "token": "EAAG",
+      "fallbackToken": "EAAB",
+      "path": ["{bmId}", "received_requests"]
+    },
+    "listAgreementAssets": {
+      "channel": "browser-session",
+      "operation": "listAgreementAssets",
+      "apiVersion": "v16.0",
+      "method": "GET",
+      "strategy": "graph",
+      "token": "EAAG",
+      "fallbackToken": "EAAB",
+      "path": ["{agreementId}"]
+    },
+    "readAgreementStatus": {
+      "channel": "browser-session",
+      "operation": "readAgreementStatus",
+      "apiVersion": "v16.0",
+      "method": "GET",
+      "strategy": "graph",
+      "token": "EAAG",
+      "fallbackToken": "EAAB",
+      "path": ["{agreementId}"]
+    },
+    "readReceiverPermissions": {
+      "channel": "browser-session",
+      "operation": "readReceiverPermissions",
+      "apiVersion": "v16.0",
+      "method": "GET",
+      "strategy": "local",
+      "path": []
+    },
+    "readAssignmentAccount": {
+      "channel": "browser-session",
+      "operation": "readAssignmentAccount",
+      "apiVersion": "v16.0",
+      "method": "GET",
+      "strategy": "graph",
+      "token": "EAAB",
+      "fallbackToken": "EAAI",
+      "path": ["act_{adAccountId}"]
+    },
+    "readAssignmentRelation": {
+      "channel": "browser-session",
+      "operation": "readAssignmentRelation",
+      "apiVersion": "v16.0",
+      "method": "GET",
+      "strategy": "graph",
+      "token": "EAAB",
+      "fallbackTokens": ["EAAG"],
+      "path": ["{pixelId}"],
+      "graphql": {
+        "friendlyName": "BizKitSettingsAssetToAssetConnectionListContainerQuery",
+        "docId": "28567553616195545"
+      }
+    }
+  },
+  "writes": {
+    "sharePixel": {
+      "channel": "browser-session",
+      "operation": "sharePixel",
+      "apiVersion": "v16.0",
+      "method": "POST",
+      "strategy": "graph",
+      "token": "EAAG",
+      "path": ["{pixelId}", "agencies"],
+      "constants": {
+        "permitted_tasks": ["ADVERTISE", "ANALYZE"]
+      }
+    },
+    "acceptAgreement": {
+      "channel": "browser-session",
+      "operation": "acceptAgreement",
+      "apiVersion": "v16.0",
+      "method": "POST",
+      "strategy": "graph",
+      "token": "EAAG",
+      "fallbackToken": "EAAB",
+      "path": ["{agreementId}"],
+      "constants": {
+        "request_status": "APPROVE"
+      },
+      "graphql": {
+        "friendlyName": "accept_invitation",
+        "docId": "6857625997606127"
+      }
+    },
+    "assignPixel": {
+      "channel": "browser-session",
+      "operation": "assignPixel",
+      "apiVersion": "v16.0",
+      "method": "POST",
+      "strategy": "graph",
+      "token": "EAAB",
+      "path": ["{pixelId}", "shared_accounts"]
+    }
+  }
+}

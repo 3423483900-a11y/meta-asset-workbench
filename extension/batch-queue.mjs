@@ -72,7 +72,17 @@ export function openBatchQueue({context, kind, submit, check, checkSource, befor
   const prefix = identityPrefix + kind + '.';
   const waitKey = 'pixel.platform-wait.v1.' + [mode, accountId, bmId, kind].join('.');
   const sourceKey = 'pixel.source-restriction.v1.' + [mode, accountId, bmId, kind].join('.');
-  const persistence = area && createBatchPersistence(area, storage, prefix, [waitKey, sourceKey]);
+  // Earlier live records could include the platform's free-form error in these fields.
+  function upgradeDiagnostics(key, value) {
+    if (mode !== 'live' || !value || value.diagnosticVersion === 1) return value;
+    if (key === sourceKey) return {diagnosticVersion:1, reason:'来源 BM 分享受限'};
+    if (key === waitKey) return {...value, diagnosticVersion:1, reason:'平台要求暂停批次'};
+    if (!Array.isArray(value.items)) return value;
+    const batchReason = value.status === 'source-restricted' ? '来源 BM 分享受限' : '历史批次说明已脱敏';
+    const items = value.items.map(row => row?.reason ? {...row, reason:'历史项目说明已脱敏'} : row);
+    return {...value, diagnosticVersion:1, ...(value.reason ? {reason:batchReason} : {}), items};
+  }
+  const persistence = area && createBatchPersistence(area, storage, prefix, [waitKey, sourceKey], upgradeDiagnostics);
   let restoreError;
   let sessionQueuesByScope;
   if (sessionSignal) {
@@ -105,14 +115,21 @@ export function openBatchQueue({context, kind, submit, check, checkSource, befor
     platformWait = {reason: reason || '平台要求暂停批次', retryAt};
     return true;
   }
-  function loadRecords() {
+  function loadRecords(rewrite = false) {
+    function read(key) {
+      const old = JSON.parse(storage.getItem(key));
+      const value = upgradeDiagnostics(key, old);
+      if (rewrite && old !== value) storage.setItem(key, JSON.stringify(value));
+      return value;
+    }
     batches.clear();
-    platformWait = JSON.parse(storage.getItem(waitKey));
-    sourceRestriction = kind === 'share' ? JSON.parse(storage.getItem(sourceKey)) : null;
+    platformWait = read(waitKey);
+    const source = kind === 'share' ? read(sourceKey) : null;
+    sourceRestriction = mode === 'live' ? source?.reason : source;
     for (let i = 0; i < storage.length; ++i) {
       const key = storage.key(i);
       if (key?.startsWith(prefix)) {
-        const batch = JSON.parse(storage.getItem(key));
+        const batch = read(key);
         if (!batch || key !== prefix + batch.id || batch.kind !== kind || !Array.isArray(batch.items) ||
             !batch.items.every(row => row && businessId(row.pixelId) && businessId(row.targetId))) {
           throw new Error('批次记录无效');
@@ -128,6 +145,7 @@ export function openBatchQueue({context, kind, submit, check, checkSource, befor
 
   function save(batch) {
     if (preparing === batch && batch.status !== 'running') preparing = undefined;
+    if (mode === 'live') batch.diagnosticVersion = 1;
     storage.setItem(prefix + batch.id, JSON.stringify(batch));
     const persisted = persistence?.write(prefix + batch.id, batch);
     for (const notify of listeners) notify();
@@ -137,8 +155,9 @@ export function openBatchQueue({context, kind, submit, check, checkSource, befor
     if (kind !== 'share' || !owned || closed) return;
     sourceRevision++;
     sourceRestriction = reason || '来源 BM 分享受限';
-    storage.setItem(sourceKey, JSON.stringify(sourceRestriction));
-    persistence?.write(sourceKey, sourceRestriction);
+    const stored = mode === 'live' ? {diagnosticVersion:1, reason:sourceRestriction} : sourceRestriction;
+    storage.setItem(sourceKey, JSON.stringify(stored));
+    persistence?.write(sourceKey, stored);
     for (const batch of batches.values()) {
       if (batch.status === 'target-missing') continue;
       if (batch !== currentBatch && !batch.items.some(row => row.status === 'queued')) continue;
@@ -333,6 +352,7 @@ export function openBatchQueue({context, kind, submit, check, checkSource, befor
     if (!owned || closed) return;
     stopCount++;
     if (recordWait(reason, retryAt)) {
+      if (mode === 'live') platformWait.diagnosticVersion = 1;
       storage.setItem(waitKey, JSON.stringify(platformWait));
       persistence?.write(waitKey, platformWait);
     }
@@ -555,7 +575,7 @@ export function openBatchQueue({context, kind, submit, check, checkSource, befor
     try {
       if (persistence) await persistence.restore();
       if (closed) return;
-      loadRecords();
+      loadRecords(!persistence);
     } catch {
       batches.clear();
       restoreError = '未能读取或迁移当前批次记录，请检查本地存储后重新打开工作台';

@@ -24,9 +24,37 @@ function setup() {
       return result ?? {ok:true,data:[]};
     }
   }), {storage, now:() => now});
-  return {open, sent, at:time => { now = time; }, as:value => { identity = value; },
+  return {open, sent, storage, at:time => { now = time; }, as:value => { identity = value; },
     next:value => { reply = value; }};
 }
+
+test('旧真实身份暂停在业务入口脱敏，保留原先的等待截止和停发', async () => {
+  const h = setup(), session = h.open();
+  const key = 'pixel.session-stop.v1.live.101.201.wait';
+  const marker = 'OLD_PLATFORM_RESPONSE_CANARY';
+  h.storage.setItem(key,JSON.stringify({ok:false,code:'RATE_LIMITED',message:marker,retryAt:7000}));
+  await session.verify({mode:'live'});
+  const result = await session.adapter.execute(assign, {}, session.context);
+  assert.equal(result.code,'RATE_LIMITED');
+  assert.equal(result.retryAt,7000);
+  assert.ok(!JSON.stringify(result).includes(marker));
+  assert.ok(!h.storage.getItem(key).includes(marker));
+  assert.deepEqual(h.sent,[]);
+  h.at(7000);
+  const verificationKey = key.replace(/wait$/, 'verification');
+  const lastKey = key.replace(/wait$/, 'last');
+  h.storage.setItem(verificationKey,JSON.stringify({ok:false,code:'SECURITY_CHALLENGE',message:marker}));
+  const observed = [];
+  const subscription = session.adapter.platformStops.observe(stop => observed.push(stop));
+  h.storage.setItem(lastKey,JSON.stringify({ok:false,code:'SECURITY_CHALLENGE',message:marker,id:'original-event'}));
+  assert.equal(subscription.sync(),true);
+  subscription.close();
+  assert.equal(observed[0].code,'SECURITY_CHALLENGE');
+  assert.ok(!JSON.stringify(observed).includes(marker));
+  assert.ok(!h.storage.getItem(verificationKey).includes(marker));
+  assert.ok(!h.storage.getItem(lastKey).includes(marker));
+  assert.equal(JSON.parse(h.storage.getItem(lastKey)).id,'original-event');
+});
 
 for (const code of ['AUTH_EXPIRED','LOGIN_REQUIRED','SECURITY_CHALLENGE','RATE_LIMITED']) {
   test(code + ' 后，另一入口停止读取和提交，重新核实身份后可继续', async () => {

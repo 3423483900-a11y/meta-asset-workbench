@@ -34,7 +34,27 @@ export function openAcceptWorkbench({adapter,context,sessionSignal,storage = glo
   if (context?.role !== 'B' || !businessId(context.accountId) || !businessId(context.bmId) ||
       !['fixture','live'].includes(context.mode)) throw new Error('请先核实接收方的 FB 账号和 BM');
   const prefix = 'pixel.accept.v1.' + [context.mode,context.accountId,context.bmId].join('.') + '.';
-  const get = id => JSON.parse(storage.getItem(prefix + id));
+  function get(id) {
+    const stored = storage.getItem(prefix + id);
+    const row = JSON.parse(stored);
+    if (!row || context.mode !== 'live' || row.evidenceVersion === 2 || row.evidenceVersion === 1) return row;
+    // Older receipts could identify a different agreement, BM or pixel. Keep the
+    // original claim reserved; only scoped reads may reinstate its outcome.
+    const migrated = {
+      evidenceVersion:1, agreementId:id,
+      sourceBmId:row.agreementId === id ? row.sourceBmId : null, targetBmId:row.targetBmId,
+      sentAt:row.sentAt, state:'unknown',
+      pixels:(Array.isArray(row.pixels) ? row.pixels : []).map(pixel => ({
+        pixelId:pixel?.pixelId, granted:false, reason:'待核验协议接受状态'
+      })),
+      receiptMessage:'历史回执的协议和资产归属待核验', message:'结果待核验 · 请刷新原协议记录'
+    };
+    // A refresh in another tab may have saved newer evidence since this read.
+    void locked(id,() => {
+      if (storage.getItem(prefix + id) === stored) save(migrated);
+    });
+    return migrated;
+  }
   const save = record => storage.setItem(prefix + record.agreementId,JSON.stringify(record));
   const targetBmId = context.bmId;
   let revision = 0;
@@ -58,7 +78,7 @@ export function openAcceptWorkbench({adapter,context,sessionSignal,storage = glo
     const rows = [];
     for (let i = 0; i < storage.length; i++) {
       const key = storage.key(i);
-      if (key?.startsWith(prefix)) rows.push(JSON.parse(storage.getItem(key)));
+      if (key?.startsWith(prefix)) rows.push(get(key.slice(prefix.length)));
     }
     return rows.sort((a,b) => b.sentAt-a.sentAt);
   }
@@ -104,7 +124,20 @@ export function openAcceptWorkbench({adapter,context,sessionSignal,storage = glo
   }
 
   async function check(record) {
-    if (record.state === 'rejected' || sessionSignal?.aborted) return record;
+    if (sessionSignal?.aborted) return record;
+    if (record.evidenceVersion === 1) {
+      // A legacy claim never had a bound original receipt. Recheck its scope
+      // and complete asset list on every refresh, even after a previous match.
+      record.state = 'unknown';
+      delete record.verifiedState;
+      delete record.receiptId;
+      record.pixels = record.pixels.map(({pixelId}) => ({pixelId,granted:false,reason:'待核验协议接受状态'}));
+      const validScope = businessId(record.sourceBmId) && record.targetBmId === targetBmId;
+      record.message = validScope ? '结果待核验 · 正在核对历史协议和清单' : '结果待核验 · 历史协议的两端 BM 无法与当前身份对应';
+      save(record);
+      if (!validScope) return record;
+    }
+    if (record.state === 'rejected') return record;
     if (record.state === 'unknown') {
       const response = await readStatus(record.agreementId,sessionSignal);
       if (sessionSignal?.aborted) return get(record.agreementId);
@@ -112,6 +145,19 @@ export function openAcceptWorkbench({adapter,context,sessionSignal,storage = glo
       if (!response.ok) {
         record.message = '结果待核验 · '+response.message;
       } else if (scopeMatches(record,response.data) && ['accepted','rejected'].includes(response.data.status)) {
+        if (record.evidenceVersion === 1) {
+          const list = await readAssetList({adapter,context,kind:'agreementAssets',
+            filters:{agreementId:record.agreementId},signal:sessionSignal});
+          if (sessionSignal?.aborted) return get(record.agreementId);
+          const savedIds = new Set(record.pixels.map(pixel => pixel.pixelId));
+          const issue = assetProblem(list);
+          if (issue || savedIds.size !== record.pixels.length || list.items.length !== savedIds.size ||
+              list.items.some(asset => !savedIds.has(asset.businessId))) {
+            record.message = '结果待核验 · ' + (issue || '完整协议资产与历史像素清单不一致');
+            save(record);
+            return record;
+          }
+        }
         record.state = response.data.status;
         record.verifiedState = record.state;
         record.message = record.state === 'accepted' ? '回查已确认整份协议已接受' : '回查已确认协议被拒绝';
@@ -152,7 +198,7 @@ export function openAcceptWorkbench({adapter,context,sessionSignal,storage = glo
     if (get(review.agreementId)) return blocked('已有提交记录，请查看进度明细');
     const {agreementId,sourceBmId} = review;
     const pixels = review.assets.map(row => ({pixelId:row.businessId,name:row.name,granted:false,reason:'待核验协议接受状态'}));
-    const record = {agreementId,sourceBmId,targetBmId,state:'unknown',sentAt:now(),pixels,
+    const record = {agreementId,sourceBmId,targetBmId,evidenceVersion:2,state:'unknown',sentAt:now(),pixels,
       receiptMessage:'已发出，尚未收到可核实的回执',message:'结果待核验'};
     save(record);
     const input = {agreementId,sourceBmId,targetBmId,pixelIds:pixels.map(p => p.pixelId)};

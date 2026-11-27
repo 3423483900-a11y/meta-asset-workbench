@@ -1,9 +1,13 @@
 import { ContractTransportAdapter, failure } from './contract-adapter.mjs';
 import { createGraphTransport } from './graph-transport.mjs';
-import { createRuntimeTransport } from './runtime-config.mjs';
+import { createMetaSessionTransport } from './meta-session-transport.mjs';
+import { ensureMetaNetRules } from './net-rules.mjs';
+import { CONNECTION_KEY, createRuntimeTransport } from './runtime-config.mjs';
+import { createSessionProvider } from './session-provider.mjs';
 
 export async function createEnvironment({
   readJSON, features = [], liveTransport, fetchImpl, storageArea = globalThis.chrome?.storage?.local,
+  cookiesApi = globalThis.chrome?.cookies,
   importProvider = path => import(new URL(path, import.meta.url).href)
 }) {
   let provider;
@@ -30,10 +34,21 @@ export async function createEnvironment({
     }
     return { problem: failure('CONFIG_UNAVAILABLE', '请检查本地配置文件 ' + name) };
   }
-  const [reads, writes, fixture] = await Promise.all([
+  async function loadOptional(name, shape) {
+    try {
+      const config = await readJSON('config/' + name);
+      if (Number.isInteger(config?.version) && shape(config)) return config;
+    } catch {
+      return null;
+    }
+    return null;
+  }
+  const [reads, writes, fixture, authConfig, sessionContracts] = await Promise.all([
     load('live-reads.json', config => isMap(config.operations)),
     load('live-writes.json', config => isMap(config.operations)),
-    load('fixture.json', config => [config.reads, config.writes, config.identities, config.scenarios].every(isMap))
+    load('fixture.json', config => [config.reads, config.writes, config.identities, config.scenarios].every(isMap)),
+    loadOptional('authorization.json', () => true),
+    loadOptional('session-contracts.json', config => isMap(config.reads) && isMap(config.writes))
   ]);
   const fixtureReads = { ...fixture.reads };
   const fixtureWrites = { ...fixture.writes };
@@ -74,6 +89,46 @@ export async function createEnvironment({
     if (data === undefined) throw new Error('Missing fixture response');
     return typeof data?.ok === 'boolean' ? data : { ok: true, data };
   };
+  const canUseSessionChannel = !liveTransport && authConfig?.version === 1 &&
+    authConfig.source === 'chrome.storage.local' && sessionContracts?.version === 1;
+  const sessionProvider = canUseSessionChannel ? createSessionProvider({ cookiesApi, fetchImpl }) : null;
+  const sessionAdapter = canUseSessionChannel ? new ContractTransportAdapter({
+    mode: 'live',
+    reads: { version: sessionContracts.version, operations: sessionContracts.reads },
+    writes: { version: sessionContracts.version, operations: sessionContracts.writes },
+    transport: createMetaSessionTransport({ sessionProvider, fetchImpl })
+  }) : null;
+
+  function liveAdapter() {
+    const officialAdapter = new ContractTransportAdapter({ mode: 'live', reads, writes, transport: onlineTransport });
+    if (!sessionAdapter || !sessionProvider) return officialAdapter;
+    let active = officialAdapter;
+    return {
+      availability: operation => active.availability(operation),
+      async execute(operation, input, context, options) {
+        if (operation === 'verifyIdentity') {
+          let hasStoredGraph = false;
+          if (storageArea) {
+            try {
+              const stored = (await storageArea.get(CONNECTION_KEY))?.[CONNECTION_KEY];
+              hasStoredGraph = Boolean(stored);
+            } catch {
+              active = officialAdapter;
+              return failure('CONFIG_UNAVAILABLE', '无法读取本地 Graph 授权配置');
+            }
+          }
+          if (!hasStoredGraph && await sessionProvider.getCurrentUserId()) {
+            await ensureMetaNetRules();
+            active = sessionAdapter;
+            return sessionAdapter.execute(operation, input, context, options);
+          }
+          active = officialAdapter;
+        }
+        return active.execute(operation, input, context, options);
+      }
+    };
+  }
+
   return {
     adapterFor(mode) {
       return mode === 'fixture'
@@ -81,7 +136,7 @@ export async function createEnvironment({
             mode, reads: fixture.problem ? fixture : {version: fixture.version, operations: fixtureReads},
             writes: fixture.problem ? fixture : {version: fixture.version, operations: fixtureWrites}, transport: fixtureTransport
           })
-        : new ContractTransportAdapter({mode, reads, writes, transport: onlineTransport});
+        : liveAdapter();
     }
   };
 }

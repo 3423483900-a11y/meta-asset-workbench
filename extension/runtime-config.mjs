@@ -92,7 +92,8 @@ export function createRuntimeTransport({storageArea, fetchImpl}) {
       return send(request);
     }
     // Only the opaque cursor is reused. Graph's absolute paging URLs can contain credentials.
-    const read = (path,input) => send({...request, context:{}, input, contract:{
+    const beforeSend = () => request.beforeSend?.({accountId:config.accountId,bmId:config.bmId});
+    const read = (path,input) => send({...request, beforeSend, context:{}, input, contract:{
       apiVersion:contract.apiVersion, path, method:'GET', params:Object.keys(input), responsePath:[]
     }});
     const user = await read(['me'],{fields:'id,name'});

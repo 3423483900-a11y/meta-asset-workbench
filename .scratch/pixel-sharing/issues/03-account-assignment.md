@@ -30,3 +30,7 @@ Blocked by: 无
 2026-11-27。操作员报告的第三方分配模板与 Meta 公开指南均指向像素的 `shared_accounts` 关系。指南示例使用 `ad_account`，官方 Python SDK 24.0.0 的写方法使用 `account_id`，读方法支持按 `business` 查询关联。联调需记录实际使用的版本、参数及回查范围。[Meta 像素分享指南](https://developers.facebook.com/docs/business-management-apis/business-asset-management/guides/business-pixel-sharing/) · [Meta SDK 的读写方法](https://github.com/facebook/facebook-python-business-sdk/blob/24.0.0/facebook_business/adobjects/adspixel.py#L574-L633)
 
 取证需使用 Ew011 名下可操作的广告账户，先核实 B 对 P1 的投放权限及选定账户与 P1 尚未关联。C1 在上次观察中已停用，本轮未重查。分配回执和写后关联须对应写前的同一像素与账户。如果使用获准的其他测试账户，另记脱敏编号。[候选契约](../prototype-write-contracts.json)
+
+阶段 3 联调先执行[测试环境历史记录核对](01-share-permissions.md#测试环境历史记录核对)。已发的 P1 × C1 仅以原接收方 BM 下同一组合的关联证据核销。尚不能核实的项继续保留「结果待核验」。另选独立测试组合时，重新记录账户可操作及该像素的两项投放权限。
+
+Browser Session 暂缺可核实 B 对指定 P1 两项权限的读取契约，工作台在分配前保留「权限待核验」，该组合的写请求数为 0。03 的真实正例由获授权的操作员在平台支持的渠道先核实 B 的全部所需权限，再完成单项分配和同一 P1 × C1 的写后回查。核对关联时须确认返回的根像素，续页还须核对像素、BM 和游标；分页证据不完整时保留待核验。

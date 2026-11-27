@@ -43,7 +43,7 @@ function matchesFilters(kind, filters, item, rawRow) {
     else if (item[field] !== filters[field]) return false;
   }
   if (filters.pixelId && !item.pixelIds.includes(filters.pixelId)) {
-    if (Array.isArray(rawRow?.pixelIds) && rawRow.pixelIds.every(textId)) return false;
+    if (rawRow?.pixelIdsComplete !== false && Array.isArray(rawRow?.pixelIds) && rawRow.pixelIds.every(textId)) return false;
     verified = false;
   }
   return verified ? true : null;
@@ -87,7 +87,17 @@ export async function readAssetList({ adapter, context, kind, filters = {}, sign
     }
     for (const row of rows) {
       const item = assetRow(row, list, context);
-      const matches = matchesFilters(kind, scope.filters, item, row);
+      let matches = matchesFilters(kind, scope.filters, item, row);
+      if (matches === null && kind === 'agreements' && scope.filters.pixelId && item.agreementId &&
+          row.pixelIdsComplete === false && !item.pixelIds.includes(scope.filters.pixelId)) {
+        const detail = await readAssetList({adapter,context,signal,kind:'agreementAssets',filters:{agreementId:item.agreementId}});
+        if (!detail.fullAgreement) {
+          return {...incomplete(detail.code, '无法核对协议的完整资产清单 · ' + detail.reason),
+            ...(Number.isFinite(detail.retryAt) ? {retryAt:detail.retryAt} : {})};
+        }
+        item.pixelIds = detail.items.filter(asset => asset.assetType === 'pixel').map(asset => asset.businessId);
+        matches = matchesFilters(kind, scope.filters, item, item);
+      }
       if (matches === null) unverifiedFilter = true;
       if (!matches) continue;
       const key = kind === 'agreements' ? item.agreementId :

@@ -26,6 +26,39 @@ function area(values = {}) {
 const newQueue = (storage, area, submit = () => assert.fail('unexpected submission')) =>
   openBatchQueue({context, kind:'share', storage, area, submit, check:async () => ({kind:'unknown'})});
 
+test('旧真实批次及两项暂停说明在恢复、镜像和展示前脱敏，原组合仍防重', async () => {
+  const marker = 'PRIVATE_LEGACY_DIAGNOSTIC';
+  const batch = {id:'older', kind:'share', status:'source-restricted', reason:marker,
+    items:[{pixelId:'33',targetId:'44',status:'unknown',reason:marker,sentAt:100,checkedAt:300}]};
+  const waitKey = 'pixel.platform-wait.v1.live.11.22.share';
+  const sourceKey = 'pixel.source-restriction.v1.live.11.22.share';
+  const retryAt = Date.now() + 30000;
+  const entries = {[prefix+batch.id]:batch,[waitKey]:{retryAt,reason:marker},[sourceKey]:marker};
+  for (const origin of ['journal','chrome','journal-only']) {
+    const storage = journal(), writes = [];
+    const chromeArea = area(origin === 'chrome' ? {...entries,[prefix+'ids']:[batch.id]} : {});
+    const set = chromeArea.set.bind(chromeArea);
+    chromeArea.set = async patch => { writes.push(structuredClone(patch)); await set(patch); };
+    if (origin !== 'chrome') {
+      for (const [key, value] of Object.entries(entries)) storage.setItem(key,JSON.stringify(value));
+    }
+    const queue = newQueue(storage, origin === 'journal-only' ? null : chromeArea);
+    try {
+      assert.equal(await queue.ready,true);
+      const snapshot = queue.snapshot();
+      assert.ok(!JSON.stringify(snapshot).includes(marker));
+      assert.equal(snapshot.platformWait.retryAt,retryAt);
+      assert.ok(snapshot.sourceRestriction);
+      const item = snapshot.batches[0].items[0];
+      assert.deepEqual([item.pixelId,item.targetId,item.status,item.sentAt,item.checkedAt],['33','44','unknown',100,300]);
+      assert.match(queue.pendingReason('33','44'),/待核验/);
+      for (const key of Object.keys(entries)) assert.ok(!storage.getItem(key).includes(marker));
+      assert.ok(!JSON.stringify(writes).includes(marker),'旧诊断不能进入任何一次新存储写入');
+      assert.ok(!JSON.stringify(chromeArea.values).includes(marker));
+    } finally { queue.close(); }
+  }
+});
+
 test('writes the scoped batch and in-flight item to extension storage before the transport can send', async () => {
   const chromeArea = area();
   let observe;
@@ -67,7 +100,7 @@ test('migrates old local records without replacing a newer dispatch journal with
   const queue = newQueue(storage, chromeArea);
   await queue.ready;
   try {
-    assert.deepEqual(chromeArea.values[prefix+id], batch);
+    assert.deepEqual(chromeArea.values[prefix+id], {...batch,diagnosticVersion:1});
     assert.equal(queue.snapshot().batches[0].status, 'paused');
   } finally { queue.close(); }
 });

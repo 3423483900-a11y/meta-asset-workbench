@@ -12,6 +12,26 @@ await withWorkbench(directory, async open => {
   assert.notEqual(first.id, page.id);
   console.log('图标首次打开、切换后聚焦原标签、关闭后重新打开均通过。');
 
+  const installedRules = await waitFor('Chrome 注册扩展请求规则', async () => {
+    const rules = await page.evaluate('chrome.declarativeNetRequest.getDynamicRules()');
+    return rules.length ? rules : null;
+  });
+  const extensionId = await page.evaluate('chrome.runtime.id');
+  assert.equal(installedRules.length, 4);
+  for (const rule of installedRules) {
+    assert.deepEqual(rule.condition.initiatorDomains, [extensionId]);
+    assert.deepEqual(rule.condition.resourceTypes, ['xmlhttprequest']);
+  }
+  // Ask Chrome to evaluate hypothetical navigation requests without contacting a site.
+  const navigationMatches = await page.evaluate(`Promise.all(['main_frame','sub_frame','other'].map(async type => {
+    const outcome = await chrome.declarativeNetRequest.testMatchOutcome({
+      url:'https://business.facebook.com/',initiator:location.origin,type
+    });
+    return outcome.matchedRules.length;
+  }))`);
+  assert.deepEqual(navigationMatches,[0,0,0]);
+  console.log('Chrome 已安装的四条规则仅匹配扩展数据请求，导航与子框架均在范围外。');
+
   const text = id => page.evaluate('document.getElementById(' + JSON.stringify(id) + ').innerText');
   async function select(id, value) {
     await page.evaluate('(() => { const select = document.getElementById(' + JSON.stringify(id) + ');' +

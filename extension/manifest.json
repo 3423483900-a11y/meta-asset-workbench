@@ -13,6 +13,12 @@
   "action": {
     "default_title": "打开像素资产工作台"
   },
-  "permissions": ["storage"],
-  "host_permissions": ["https://graph.facebook.com/*"]
+  "permissions": ["storage", "cookies", "declarativeNetRequest"],
+  "host_permissions": [
+    "https://graph.facebook.com/*",
+    "https://www.facebook.com/*",
+    "https://business.facebook.com/*",
+    "https://adsmanager.facebook.com/*",
+    "https://adsmanager-graph.facebook.com/*"
+  ]
 }

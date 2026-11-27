@@ -41,9 +41,9 @@ function classify(data,input) {
   if (hasAgreementScope && agreement.targetBmId === input.targetBmId && agreement.sourceBmId === input.sourceBmId &&
       agreement.pixelIds.includes(input.pixelId)) return {state:'pending',reason:'待 B 接受 · 共享协议 '+agreement.agreementId};
   const missing = Object.keys(rights).filter(key => permissions[key] === false);
+  if (agreement !== null)
+    return {state:'unverified',reason:'权限待核验 · 缺少该像素与目标 BM 的待接受协议核验依据'};
   if (!missing.length) return {state:'unverified',reason:'权限待核验 · 权限明细不足'};
-  if (agreement !== null && !(hasAgreementScope && agreement.pixelIds.every(businessId)))
-    return {state:'unverified',reason:'待接受协议清单待核验'};
   return {state:'missing',reason:'缺少'+missing.map(key => rights[key]).join('、')};
 }
 
@@ -105,7 +105,8 @@ export function openShareWorkbench({adapter,context,sessionSignal,...options}) {
   function beforeSubmit(row) {
     const gate = availability();
     // Older batches may still contain the preview itself. Only use it as a refresh marker.
-    return gate.ok && (row.refreshRelationship || row.priorRelationship) ? refreshBeforeSubmit(row) : gate;
+    return gate.ok && (context.mode === 'live' || row.refreshRelationship || row.priorRelationship)
+      ? refreshBeforeSubmit(row) : gate;
   }
   async function submit(row,_context,currentRelationship) {
     const input = inputFor(row);

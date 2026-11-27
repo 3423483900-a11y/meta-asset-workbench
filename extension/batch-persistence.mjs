@@ -1,6 +1,6 @@
 /** The queue owns its scope's Web Lock. The synchronous journal survives a tab
  * closing mid-write. Chrome storage holds structured records for the extension. */
-export function createBatchPersistence(area, journal, prefix, scopeKeys) {
+export function createBatchPersistence(area, journal, prefix, scopeKeys, upgrade) {
   const index = prefix + 'ids';
   const ids = new Set();
   let tail = Promise.resolve(true);
@@ -31,13 +31,16 @@ export function createBatchPersistence(area, journal, prefix, scopeKeys) {
     const migration = {};
     for (const key of keys) {
       const local = journal.getItem(key);
-      if (local !== null) {
-        if (JSON.stringify(saved[key]) !== local) migration[key] = JSON.parse(local);
-      } else if (Object.hasOwn(saved, key)) {
-        journal.setItem(key, JSON.stringify(saved[key]));
-      } else if (key.startsWith(prefix)) {
-        throw new Error('批次记录缺失');
+      if (local === null && !Object.hasOwn(saved, key)) {
+        if (key.startsWith(prefix)) throw new Error('批次记录缺失');
+        continue;
       }
+      // The journal can contain a newer dispatch than Chrome. Upgrade the winning
+      // record before copying it in either direction, including on first launch.
+      const value = upgrade(key, local === null ? saved[key] : JSON.parse(local));
+      const serialized = JSON.stringify(value);
+      if (local !== serialized) journal.setItem(key, serialized);
+      if (JSON.stringify(saved[key]) !== serialized) migration[key] = value;
     }
     if (ids.size !== stored.length) migration[index] = [...ids];
     if (Object.keys(migration).length) await area.set(migration);

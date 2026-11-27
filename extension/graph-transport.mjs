@@ -31,7 +31,7 @@ async function readResponse(response, contract) {
 
 // An authorization provider supplies a scoped bearer. The extension never reads Meta tabs.
 export function createGraphTransport({ authorize = async () => null, fetchImpl = globalThis.fetch } = {}) {
-  return async ({ contract, context, operation, input, signal }) => {
+  return async ({ contract, context, operation, input, signal, beforeSend }) => {
     if (contract.profile) {
       const problem = validatePublicInput(operation,input,context);
       if (problem) return problem;
@@ -73,8 +73,12 @@ export function createGraphTransport({ authorize = async () => null, fetchImpl =
     };
     if (init.method === 'GET') url.search = params.toString();
     else init.body = params;
-    const fetchPage = async () => signal?.aborted ? failure('IDENTITY_UNVERIFIED','操作环境已切换') :
-      readResponse(await fetchImpl(url,init),contract);
+    const fetchPage = async () => {
+      if (signal?.aborted) return failure('IDENTITY_UNVERIFIED','操作环境已切换');
+      const stop = beforeSend?.();
+      if (stop) return stop;
+      return readResponse(await fetchImpl(url,init),contract);
+    };
     if (contract.profile && init.method === 'GET') return readPublicRelation(operation,input,url,fetchPage);
     const response = await fetchPage();
     if (!response.ok) return response;

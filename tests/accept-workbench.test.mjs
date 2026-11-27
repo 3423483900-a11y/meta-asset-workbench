@@ -44,8 +44,43 @@ function setup() {
   }
   const review = async () => model.inspect((await model.list({pixelId:'30001'})).items[0]);
   const writes = () => calls.filter(item=>item.operation==='acceptAgreement');
-  return {model,review,writes,open,verified,adapter,handlers,calls};
+  return {model,review,writes,open,verified,adapter,handlers,calls,storage};
 }
+
+test('旧版真实接受记录重开先撤销未经核实的完成标记，核对两端 BM、协议和全量资产后才能恢复',async () => {
+  const f = setup();
+  const live = {...B,mode:'live'};
+  const oldKey = 'pixel.accept.v1.live.10002.20002.50001';
+  f.storage.setItem(oldKey,JSON.stringify({...identity,state:'accepted',verifiedState:'accepted',sentAt:7,
+    receiptMessage:'旧版上游原文',pixels:[{pixelId:'30001',granted:true,reason:'已完成'}]}));
+  const model = f.open(live);
+  const [row] = model.records();
+  assert.equal(row.state,'unknown');
+  assert.equal(row.pixels[0].granted,false);
+  assert.equal(row.sentAt,7);
+  assert.equal(row.receiptMessage.includes('旧版上游原文'),false);
+  assert.equal(f.storage.getItem(oldKey).includes('旧版上游原文'),false);
+  assert.equal(f.calls.length,0);
+  const previous = await model.inspect(agreement);
+  assert.equal(model.arm(previous),false);
+  f.handlers.readAgreementStatus = () => ({...receipt,targetBmId:'99999'});
+  assert.equal((await model.refresh(identity.agreementId)).state,'unknown');
+  f.handlers.readAgreementStatus = () => receipt;
+  assert.equal((await model.refresh(identity.agreementId)).state,'unknown'); // extra pixel on page two
+  assert.equal(f.calls.some(call=>call.operation==='readReceiverPermissions'),false);
+  assert.equal(f.open(live).records()[0].pixels[0].granted,false);
+  f.handlers.listAgreementAssets = () => ({agreementId:identity.agreementId,...page([asset('30001')])});
+  const verified = await f.open(live).refresh(identity.agreementId);
+  assert.equal(verified.state,'accepted');
+  assert.equal(verified.pixels[0].granted,true);
+  assert.equal(f.open(live).records()[0].state,'accepted');
+  f.handlers.listAgreementAssets = () => ({agreementId:identity.agreementId,...page([asset('39999')])});
+  const changed = await f.open(live).refresh(identity.agreementId);
+  assert.equal(changed.state,'unknown');
+  assert.equal(changed.pixels[0].granted,false);
+  assert.equal(f.open(live).records()[0].sentAt,7);
+  assert.equal(f.writes().length,0);
+});
 
 test('筛选候选后用未筛选首页读取整份协议，写前重读每页；按每颗像素的权限分别核验并可手动刷新',async () => {
   const f=setup();

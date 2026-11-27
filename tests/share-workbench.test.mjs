@@ -342,6 +342,27 @@ test('全部已具备权限的批次保留逐项跳过结果并且零发送', as
   assert.deepEqual(h.writes(),[]);
 });
 
+test('真实批次未携旧关系标记时，查询证据已失效也不能继续原排队项',async t => {
+  const read = {verified:true,method:'GET',apiVersion:'v1.0',path:['example'],
+    documentation:'https://developers.facebook.com/docs/example',params:[],responsePath:[]};
+  let complete = true;
+  const h = await host(t,{readShareEvidence:input=>complete ? evidence(input) :
+    ok({...input,permissions:{},agencyListed:false})},{
+    context:{...context,mode:'live'},contracts:{
+      reads:{version:1,operations:{listPixels:read,checkShareTarget:read,readShareEvidence:read}},
+      writes:{version:1,operations:{sharePixel:{...read,method:'POST'}}}
+    }
+  });
+  await h.select('31');
+  const review = await h.model.review('81');
+  assert.equal(review.sendCount,1);
+  complete = false;
+  h.model.confirm(review);
+  await settle();
+  assert.deepEqual(h.writes(),[]);
+  assert.equal(h.batch().items[0].sentAt,undefined);
+});
+
 test('未核实或版本不符的真实写契约阻止确认，有依据的读取仍可用',async t => {
   const doc={verified:true,method:'GET',apiVersion:'v1.0',path:['example'],documentation:'https://developers.facebook.com/docs/example',params:[],responsePath:[]};
   for (const writes of [{version:1,operations:{sharePixel:null}},{version:2,operations:{sharePixel:{}}}]) {
@@ -483,14 +504,16 @@ test('修正目标 BM 必须重新逐项预查且只更新原批次未发送项�
   assert.deepEqual(h.writes().map(i=>[i.pixelId,i.targetBmId]),[['31','81'],['33','82']]);
 });
 
-test('已有伙伴未命中和属于另一 BM 的协议不拦截已明确缺项的像素', async t => {
+test('属于另一 BM 的协议不能证明本次目标没有待接受协议，整项跳过', async t => {
   const h=await host(t,{checkShareTarget:i=>ok({...i,scope:'partners',exists:false}),
     readShareEvidence:i=>evidence(i, {advertise:false,analyzeEvents:true},{pendingAgreement:{...pending(i),targetBmId:'82'}})});
   await h.select('31');
   const review=await h.model.review('81');
   assert.equal(review.ok,true);
-  assert.equal(review.sendCount,1);
-  assert.match(review.rows[0].reason,/投放广告/);
+  assert.equal(review.sendCount,0);
+  assert.match(review.rows[0].reason,/协议.*核验/);
+  h.model.confirm(review);
+  assert.deepEqual(h.writes(),[]);
 });
 
 test('预查遇到登录、平台限流或安全验证立即停止读取，来源受限停止本来源已在运行的发送',async t => {

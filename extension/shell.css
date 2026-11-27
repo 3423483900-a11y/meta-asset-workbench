@@ -138,7 +138,7 @@
 .wb-verify:disabled { opacity: .55; cursor: wait; }
 .wb-sync { font: 20px/1 Arial, sans-serif; }
 .wb-settings { margin-top: 22px; padding: 22px 26px 26px; }
-.wb-controls, .wb-fixture-controls { display: flex; flex-wrap: wrap; gap: 14px 22px; }
+.wb-controls, .wb-fixture-controls, .wb-live-controls { display: flex; flex-wrap: wrap; gap: 14px 22px; }
 .wb-controls { margin-top: 18px; }
 .wb-field { display: grid; gap: 6px; min-width: 0; }
 .wb-field > span { font-size: 12px; font-weight: 600; color: var(--wb-muted); }
@@ -163,7 +163,7 @@
   .wb-identity-header { padding: 16px 16px 0; }
   .wb-identities { margin: 16px; }
   .wb-settings, .wb-identity-footer { padding: 15px 16px; }
-  .wb-controls, .wb-fixture-controls { display: grid; }
+  .wb-controls, .wb-fixture-controls, .wb-live-controls { display: grid; }
 }
 @media (max-width: 460px) {
   .wb-identities { grid-template-columns: 1fr; }

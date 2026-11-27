@@ -39,6 +39,46 @@ function documentedProfile(operation, contract) {
 }
 
 const privateFields = new Set(['doc_id', 'fb_api_req_friendly_name', 'access_token', 'fb_dtsg', 'graphql', 'api']);
+const sessionOperations = new Set([
+  'verifyIdentity',
+  'listPixels',
+  'listAdAccounts',
+  'checkShareSource',
+  'checkShareTarget',
+  'readShareEvidence',
+  'sharePixel',
+  'listPendingAgreements',
+  'listAgreementAssets',
+  'readAgreementStatus',
+  'acceptAgreement',
+  'readReceiverPermissions',
+  'readAssignmentAccount',
+  'readAssignmentRelation',
+  'assignPixel'
+]);
+
+function supportedSession(operation, contract, method) {
+  if (!contract || contract.channel !== 'browser-session' || !sessionOperations.has(operation)) return false;
+  if (contract.operation !== operation || contract.method !== method) return false;
+  if (!/^v\d+\.\d+$/.test(contract.apiVersion)) return false;
+  if (!['graph', 'graphql', 'local'].includes(contract.strategy)) return false;
+  if (operation === 'sharePixel' && (contract.strategy !== 'graph' || contract.graphql ||
+      contract.fallbackToken || contract.fallbackTokens ||
+      !matchesFields(contract.constants, {permitted_tasks:['ADVERTISE','ANALYZE']}))) return false;
+  if (!Array.isArray(contract.path) || !contract.path.every(part => typeof part === 'string' && /^[\w{}]+$/.test(part))) {
+    return false;
+  }
+  if (operation === 'sharePixel' && contract.path.join('/') !== '{pixelId}/agencies') return false;
+  if (contract.graphql !== undefined) {
+    const gql = contract.graphql;
+    if (!gql || typeof gql !== 'object' || typeof gql.friendlyName !== 'string' || !gql.friendlyName ||
+        typeof gql.docId !== 'string' || !/^\d+$/.test(gql.docId)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function supported(operation, contract, method) {
   if (!contract || contract.method !== method) return false;
   if (!/^https:\/\/developers\.facebook\.com\/docs\//.test(contract.documentation)) return false;
@@ -70,18 +110,22 @@ export class ContractTransportAdapter {
     }
     if (source && source.version !== 1) return failure('CONTRACT_VERSION_MISMATCH', '契约版本不匹配');
     const contract = source?.operations[operation];
-    if (this.mode !== 'fixture' && (this.mode !== 'live' || !supported(operation, contract, source === this.reads ? 'GET' : 'POST'))) {
+    const expectedMethod = source === this.reads ? 'GET' : 'POST';
+    const valid = contract?.channel === 'browser-session'
+      ? supportedSession(operation, contract, expectedMethod)
+      : supported(operation, contract, expectedMethod);
+    if (this.mode !== 'fixture' && (this.mode !== 'live' || !valid)) {
       return failure('CONTRACT_UNCONFIGURED', '契约未配置');
     }
     return contract ? { ok: true, data: contract } : failure('CONTRACT_UNCONFIGURED', '契约未配置');
   }
 
-  async execute(operation, input, context, { signal } = {}) {
+  async execute(operation, input, context, { signal, beforeSend } = {}) {
     const result = this.availability(operation);
     if (!result.ok) return result;
     if (signal?.aborted) return failure('IDENTITY_UNVERIFIED', '操作环境已切换');
     try {
-      return await this.transport({ operation, input, context, signal, contract: result.data });
+      return await this.transport({ operation, input, context, signal, beforeSend, contract: result.data });
     } catch {
       return Object.hasOwn(this.writes?.operations ?? {}, operation)
         ? failure('RESULT_UNKNOWN', '结果待核验')
