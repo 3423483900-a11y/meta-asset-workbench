@@ -35,6 +35,20 @@ export default {
 
 ## 真实契约和传输
 
+业务参数名和已核实的线上字段名不同时，可用 `paramNames` 指定对应关系。在 `responsePath` 取出的对象上，用 `responseFields` 将响应字段投影到工作台需要的结构。字符串按点分路径读取，`fields` 组合子对象，`list` 配合 `fields` 逐行读取数组。字段缺失时保留缺失状态。下面使用虚构字段说明配置格式。
+
+```json
+{
+  "params": ["businessId"],
+  "paramNames": {"businessId": "asset_number"},
+  "responsePath": ["sample"],
+  "responseFields": {
+    "items": {"list": "assets", "fields": {"businessId": "asset_number", "name": "display_name"}},
+    "page_info": {"fields": {"has_next_page": "paging.more", "end_cursor": "paging.cursor"}}
+  }
+}
+```
+
 `config/live-reads.json` 和 `config/live-writes.json` 分别保存版本号和操作表。三项写契约为 `null`。真实身份读取尚待独立验证。缺失项返回 `CONTRACT_UNCONFIGURED`，版本不匹配返回 `CONTRACT_VERSION_MISMATCH`。某一配置不可读时，`CONFIG_UNAVAILABLE` 给出应检查的文件名。
 
 依照 [ADR-0002](../docs/adr/0002-operation-identifiers.md)，在确认官方文档、真实授权与业务证据后才配置对应操作。`verified` 为 true，`documentation` 指向平台文档，`apiVersion` 指定明确版本。`path` 是路径段数组，可用 `{bmId}` 等数字业务编号占位，`method` 对应只读 GET 或写入 POST，`params` 是参数名列表，`responsePath` 是成功数据的逐层字段。可选 `errors` 将明确的错误码或「错误码.子码」映射到 `{code,message}`。缺乏已核实的写入回执时，业务结果保持待核验。

@@ -1,7 +1,8 @@
 import {el} from './controls.js';
 
-const batchLabels = {running:'执行中',paused:'已暂停','target-missing':'请修正目标 BM',finished:'执行结束',abandoned:'已放弃未执行项'};
-const itemLabels = {queued:'未提交','in-flight':'已发出',unknown:'结果待核验',success:'已处理',failed:'失败',skipped:'已跳过',abandoned:'已放弃'};
+const batchLabels = {running:'执行中',paused:'已暂停','target-missing':'已停止发送',
+  'source-restricted':'来源 BM 分享受限',finished:'执行结束',abandoned:'已放弃未执行项'};
+const itemLabels = {queued:'未提交','in-flight':'进行中',unknown:'结果待核验',success:'已处理',failed:'失败',skipped:'已跳过',abandoned:'已放弃'};
 const button = (text,action) => el('button',{type:'button',onclick:action},text);
 const time = stamp => new Date(stamp).toLocaleString('zh-CN',{hour12:false});
 
@@ -22,14 +23,14 @@ export function renderBatchProgress(root, queue, {signal,onCorrectTarget,batchId
       const controls=el('div',{class:'flow-toolbar'});
       if (batch.status==='running') controls.append(button('暂停',()=>queue.pause(batch.id)));
       if (batch.status==='paused') controls.append(button('继续',()=>queue.resume(batch.id)));
-      if (onCorrectTarget && batch.status==='target-missing') controls.append(button('修正目标 BM',()=>onCorrectTarget(batch)));
-      if (['paused','target-missing'].includes(batch.status) && unstarted) controls.append(button('放弃未执行项',()=>queue.abandon(batch.id)));
+      if (onCorrectTarget && batch.status==='target-missing' && unstarted) controls.append(button('修正目标 BM',()=>onCorrectTarget(batch)));
+      if (['paused','target-missing','source-restricted'].includes(batch.status) && unstarted) controls.append(button('放弃未执行项',()=>queue.abandon(batch.id)));
       if (unresolved) controls.append(button('回查结果',()=>queue.check(batch.id)));
       if (busy) controls.querySelectorAll('button').forEach(control=>{control.disabled=true});
       const rows=batch.items.map(row=>el('tr',{},
         el('td',{},row.pixelId),el('td',{},row.targetId),
         el('td',{},el('strong',{},itemLabels[row.status]??row.status),row.reason?el('div',{},row.reason):null,
-          row.checkedAt?el('small',{},'最近核验 '+time(row.checkedAt)):null)));
+          Number.isFinite(row.checkedAt)?el('small',{},'最近核验 '+time(row.checkedAt)):null)));
       view.append(el('article',{class:'flow-progress-card'},
         el('h3',{},(batch.kind==='share'?'BM 间分享':'广告账户分配')+' · '+(batchLabels[batch.status]??batch.status)),
         el('p',{},'已判定 '+count+' / '+batch.items.length+' 项',batch.reason?' · '+batch.reason:''),

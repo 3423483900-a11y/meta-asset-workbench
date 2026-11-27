@@ -1,4 +1,5 @@
 import { failure } from './contract-adapter.mjs';
+import { mapFields } from './contract-fields.mjs';
 
 // An authorization provider supplies a scoped bearer. The extension never reads Meta tabs.
 export function createGraphTransport({ authorize = async () => null, fetchImpl = globalThis.fetch } = {}) {
@@ -19,7 +20,7 @@ export function createGraphTransport({ authorize = async () => null, fetchImpl =
     for (const key of contract.params) {
       const value = context?.[key] ?? input[key];
       if (value !== undefined && value !== null) {
-        params.set(key, typeof value === 'object' ? JSON.stringify(value) : String(value));
+        params.set(contract.paramNames?.[key] ?? key, typeof value === 'object' ? JSON.stringify(value) : String(value));
       }
     }
     let token;
@@ -43,11 +44,19 @@ export function createGraphTransport({ authorize = async () => null, fetchImpl =
       const mappings = contract.errors ?? {};
       const subkey = String(error?.code) + '.' + String(error?.error_subcode);
       const mapping = mappings[subkey] ?? mappings[error?.code];
-      if (mapping?.code && mapping.message) return failure(mapping.code, mapping.message);
+      if (mapping?.code && mapping.message) {
+        const result=failure(mapping.code,mapping.message);
+        const after=response.headers.get('Retry-After');
+        if (after) {
+          const time=/^\d+$/.test(after) ? Date.now()+1000*Number(after) : Date.parse(after);
+          if (Number.isFinite(time)) result.retryAt=time;
+        }
+        return result;
+      }
       throw new Error('Unclassified platform response');
     }
     const data = contract.responsePath.reduce((value, key) => value?.[key], body);
     if (data === undefined || data === null) throw new Error('Missing configured response');
-    return { ok: true, data };
+    return { ok: true, data: contract.responseFields ? mapFields(data,contract.responseFields) : data };
   };
 }

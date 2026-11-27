@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setImmediate as settle } from 'node:timers/promises';
 import { openBatchQueue } from '../extension/batch-queue.mjs';
+import { renderBatchProgress } from '../extension/ui/batch-progress.mjs';
 
 class LocalRecords {
   values = new Map();
@@ -33,6 +34,12 @@ class Clock {
 }
 
 const pairs = ['11', '12', '13', '14'].map(pixelId => ({ pixelId, targetId: '81' }));
+test('queue ownership works with the Promise constructor available in the minimum Chrome version', async t => {
+  t.mock.method(Promise, 'withResolvers', () => { throw new Error('not available'); });
+  const instance = host();
+  assert.equal(await instance.queue.ready, true);
+  instance.queue.close();
+});
 const success = { kind: 'success', reason: '已关联' };
 function host(overrides = {}) {
   const calls = [], checks = [], replies = [];
@@ -373,4 +380,261 @@ test('the browser Web Locks API releases a cancelled waiting tab and transfers o
   await h.clock.advance(2000);
   assert.deepEqual(waiting.calls.map(x => x[0]),['12']);
   waiting.queue.close();
+});
+
+test('refresh rechecks pending shares and skipped pixels without converting a skip into a submission', async () => {
+  const reads = [];
+  const h = host({kind: 'share', check(row) {
+    reads.push([row.pixelId, row.sentAt]);
+    if (row.pixelId === '12') return {kind: 'unknown', reason: 'A 端暂无法核验', recheck: true};
+    return {kind: 'success', reason: '已具备权限'};
+  }});
+  const id = h.queue.start([
+    {...pairs[0], status: 'skipped', reason: '权限待核验', recheck: true},
+    pairs[1],
+    {...pairs[2], status: 'skipped', reason: '已具备权限'}
+  ]);
+  h.replies.shift()({kind: 'success', reason: '待 B 接受', recheck: true, checked: true});
+  await settle();
+  assert.equal(h.batch().items[1].checkedAt, 1000);
+  await h.queue.check(id);
+  assert.deepEqual(reads, []);
+  await h.clock.advance(100);
+  await h.queue.refresh(id);
+  assert.deepEqual(reads, [['11', undefined], ['12', 1000]]);
+  const rows = h.batch().items;
+  assert.deepEqual(rows.map(row => row.status), ['skipped', 'unknown', 'skipped']);
+  assert.deepEqual(rows.map(row => row.checkedAt), [1100, 1100, undefined]);
+  assert.deepEqual(rows.map(row => row.reason), ['已具备权限', 'A 端暂无法核验', '已具备权限']);
+  await h.queue.refresh(id);
+  assert.deepEqual(reads.slice(2), [['12', 1000]]);
+  assert.equal(h.calls.length, 1);
+});
+
+test('source BM sharing restriction preserves unsent shares through reopen and permits only abandonment', async () => {
+  const h = host({kind: 'share'});
+  const id = h.queue.start(pairs);
+  h.replies.shift()({kind: 'source-restricted', reason: '新 BM 暂时无法分享此资产'});
+  await settle();
+  assert.deepEqual(h.batch().items.map(row => row.status), ['failed', 'queued', 'queued', 'queued']);
+  assert.equal(h.batch().status, 'source-restricted');
+  assert.equal(h.batch().reason, '新 BM 暂时无法分享此资产');
+  h.queue.close();
+  const reopened = host({kind: 'share', storage: h.options.storage, clock: h.clock});
+  reopened.queue.resume(id);
+  await reopened.clock.advance(5000);
+  assert.deepEqual(reopened.calls, []);
+  reopened.queue.abandon(id);
+  assert.deepEqual(reopened.batch().items.map(row => row.status), ['failed', 'abandoned', 'abandoned', 'abandoned']);
+});
+
+test('a full refresh joining an unfinished recovery covers preflight skips and reads the sent pixel once', async () => {
+  const reads = [], unknown = Promise.withResolvers();
+  const h = host({kind: 'share', check(row) {
+    reads.push(row.pixelId);
+    return row.pixelId === '12' ? unknown.promise : {kind: 'success', reason: '已具备权限'};
+  }});
+  const id = h.queue.start([{...pairs[0], status: 'skipped', recheck: true}, pairs[1], pairs[2]]);
+  h.replies.shift()({kind: 'unknown', reason: '缺少回执'});
+  await settle();
+  h.queue.pause(id);
+  const recovery = h.queue.resume(id);
+  const refresh = h.queue.refresh(id);
+  await h.clock.advance(5000);
+  assert.equal(h.calls.length, 1);
+  unknown.resolve({kind: 'success', reason: '已完成'});
+  await Promise.all([recovery, refresh]);
+  assert.deepEqual(reads, ['12', '11']);
+  assert.deepEqual(h.batch().items.map(row => row.status), ['skipped', 'success', 'in-flight']);
+});
+
+test('an expired read session during refresh cannot unlock shares blocked by a source BM restriction', async () => {
+  const h = host({kind: 'share', check: () => ({kind: 'global-error', reason: '登录失效'})});
+  const id = h.queue.start([{...pairs[0], status: 'skipped', recheck: true}, pairs[1], pairs[2]]);
+  h.replies.shift()({kind: 'source-restricted', reason: '新 BM 暂时无法分享'});
+  await settle();
+  await h.queue.refresh(id);
+  h.queue.resume(id);
+  await h.clock.advance(5000);
+  assert.deepEqual(h.calls.map(call => call[0]), ['12']);
+  assert.equal(h.batch().status, 'source-restricted');
+  assert.equal(h.batch().reason, '新 BM 暂时无法分享');
+  assert.equal(h.batch().items[0].reason, '登录失效');
+});
+
+function progressSurface(t) {
+  class Surface extends EventTarget {
+    constructor(tag) { super(); this.tag = tag; }
+    children = [];
+    append(...nodes) { this.children.push(...nodes); }
+    replaceChildren(...nodes) { this.children = nodes; }
+    setAttribute() {}
+    get textContent() { return this.children.map(node => node.textContent ?? node).join(' '); }
+    get buttons() { return this.tag === 'button' ? [this.textContent] : this.children.flatMap(node => node.buttons ?? []); }
+  }
+  globalThis.document = {createDocumentFragment: () => new Surface(), createElement: tag => new Surface(tag)};
+  t.after(() => { delete globalThis.document; });
+  return new Surface();
+}
+
+test('progress shows a share in flight, then the source restriction and an action for its unsent rows', async t => {
+  const root = progressSurface(t);
+  const h = host({kind: 'share'});
+  h.queue.start([{...pairs[0], status: 'skipped', reason: '待 B 接受', checkedAt: 0}, pairs[1], pairs[2]]);
+  const unsubscribe = renderBatchProgress(root, h.queue);
+  assert.match(root.textContent, /进行中/);
+  assert.match(root.textContent, /最近核验/);
+  h.replies.shift()({kind: 'source-restricted', reason: '须等来源 BM 满足平台要求'});
+  await settle();
+  assert.match(root.textContent, /来源 BM 分享受限/);
+  assert.match(root.textContent, /须等来源 BM 满足平台要求/);
+  assert.match(root.textContent, /放弃未执行项/);
+  assert.doesNotMatch(root.textContent, /继续|source-restricted/);
+  unsubscribe();
+});
+
+test('target correction is offered only for a missing target with remaining unsent pixels', async t => {
+  const root = progressSurface(t);
+  const h = host({kind: 'share'});
+  const stop = renderBatchProgress(root, h.queue, {onCorrectTarget() {}});
+  h.queue.start(pairs.slice(0,1));
+  h.replies.shift()({kind: 'target-missing'});
+  await settle();
+  assert.deepEqual(root.buttons, []);
+  assert.doesNotMatch(root.textContent, /请修正目标 BM/);
+  h.queue.start(pairs.slice(1));
+  h.replies.shift()({kind: 'target-missing'});
+  await settle();
+  assert.deepEqual(root.buttons, ['修正目标 BM', '放弃未执行项']);
+  stop();
+});
+
+test('a missing BM during receipt verification stops later shares and labels the sent row as awaiting verification', async t => {
+  const root = progressSurface(t);
+  const h = host({kind: 'share'});
+  const stop = renderBatchProgress(root, h.queue);
+  h.queue.start(pairs);
+  h.replies.shift()({kind: 'target-missing', reason: '查询不到对应的 BM ID', checked: true});
+  await settle();
+  assert.equal(h.batch().status, 'target-missing');
+  assert.deepEqual(h.batch().items.map(row => row.status), ['unknown', 'queued', 'queued', 'queued']);
+  assert.match(h.batch().items[0].reason, /回查/);
+  assert.equal(root.textContent.match(/查询不到对应的 BM ID/g).length, 1);
+  stop();
+});
+
+test('correcting a target requires a review of every remaining pixel at that target before any state changes', async () => {
+  const h = host({kind: 'share'});
+  const id = h.queue.start(pairs.slice(0, 3));
+  h.replies.shift()({kind: 'target-missing'});
+  await settle();
+  const before = h.batch();
+  const reviewed = [{pixelId: '13', targetId: '82', status: 'queued'},
+    {pixelId: '12', targetId: '82', status: 'skipped', reason: '待 B 接受', recheck: true, checkedAt: 1000}];
+  for (const invalid of [reviewed.slice(0, 1), [reviewed[0], reviewed[0]],
+    [reviewed[0], {...reviewed[1], pixelId: '11'}], reviewed.map(row => ({...row, targetId: '84'}))]) {
+    assert.throws(() => h.queue.correctTarget(id, '82', invalid));
+    assert.deepEqual(h.batch(), before);
+  }
+  assert.equal(h.queue.correctTarget(id, '82', reviewed), id);
+  await h.clock.advance(2000);
+  assert.deepEqual(h.calls.map(call => call.slice(0, 2)), [['11', '81'], ['13', '82']]);
+  const rows = h.batch().items;
+  assert.deepEqual(rows[0], before.items[0]);
+  assert.deepEqual(rows[1], reviewed[1]);
+  h.replies.shift()(success);
+  await settle();
+  assert.equal(h.batch().status, 'finished');
+});
+
+test('an unavailable original target cannot stop the separately reviewed shares going to a corrected target', async () => {
+  const h = host({kind: 'share', check: () => ({kind: 'target-missing', reason: '旧目标无法回查'})});
+  const id = h.queue.start(pairs);
+  h.replies.shift()({kind: 'unknown'});
+  await settle();
+  await h.clock.advance(2000);
+  h.replies.shift()({kind: 'target-missing'});
+  await settle();
+  h.queue.correctTarget(id, '82', pairs.slice(2).map(row => ({...row, targetId: '82'})));
+  await settle();
+  await h.clock.advance(2000);
+  assert.deepEqual(h.calls.map(call => call.slice(0, 2)), [['11', '81'], ['12', '81'], ['13', '82']]);
+  assert.equal(h.batch().items[0].status, 'unknown');
+  assert.match(h.batch().items[0].reason, /旧目标/);
+});
+
+test('a source restriction stops every outstanding share for the same BM and rejects new writes in this session', async () => {
+  const h = host({kind: 'share'});
+  const first = h.queue.start(pairs.slice(0,2));
+  const sibling = h.queue.start(pairs.slice(2));
+  h.replies.shift()({kind: 'source-restricted', reason: '来源 BM 尚未获准分享'});
+  await settle();
+  assert.deepEqual(h.queue.snapshot().batches.map(batch => batch.status), ['source-restricted', 'source-restricted']);
+  assert.equal(h.queue.snapshot().sourceRestriction, '来源 BM 尚未获准分享');
+  assert.throws(() => h.queue.start(pairs), /来源 BM 尚未获准分享/);
+  h.queue.start([{...pairs[0], status: 'skipped', reason: '已具备权限'}]);
+  assert.equal(h.calls.length, 2);
+  h.queue.close();
+  const reopened = host({kind: 'share', storage: h.options.storage, clock: h.clock});
+  assert.equal(reopened.queue.snapshot().sourceRestriction, undefined);
+  for (const id of [first, sibling]) reopened.queue.resume(id);
+  await reopened.clock.advance(5000);
+  assert.deepEqual(reopened.calls, []);
+  const recovered = reopened.queue.snapshot().batches.find(batch => batch.id === sibling);
+  assert.equal(recovered.status, 'source-restricted');
+  assert.deepEqual(recovered.items.map(row => row.status), ['unknown', 'queued']);
+  reopened.queue.start(pairs.slice(0,1));
+  assert.equal(reopened.calls.length, 1);
+});
+
+test('a restriction identified during receipt verification preserves the sent outcome as unknown', async () => {
+  const h = host({kind: 'share', check: () => ({kind: 'source-restricted', reason: '当前来源分享受限'})});
+  const historical = h.queue.start([{...pairs[0], status: 'skipped', recheck: true}]);
+  h.queue.start(pairs.slice(1));
+  await h.queue.refresh(historical);
+  assert.equal(h.batch().status, 'source-restricted');
+  h.replies.shift()({kind: 'source-restricted', reason: '当前来源分享受限', checked: true});
+  await settle();
+  assert.deepEqual(h.batch().items.map(row => row.status), ['unknown', 'queued', 'queued']);
+  assert.equal(h.batch().items[0].checkedAt, h.clock.now());
+  await h.clock.advance(5000);
+  assert.equal(h.calls.length, 1);
+});
+
+test('a source restriction during preflight pauses an active share without altering an ongoing account assignment', async () => {
+  const sharing = host({kind: 'share'});
+  const assigning = host({kind: 'assign', storage: sharing.options.storage, clock: sharing.clock});
+  sharing.queue.start(pairs);
+  assigning.queue.start(pairs);
+  assert.equal(typeof sharing.queue.restrictSource, 'function');
+  sharing.queue.restrictSource('来源 BM 分享受限');
+  sharing.replies.shift()(success);
+  assigning.replies.shift()(success);
+  await settle();
+  await sharing.clock.advance(5000);
+  assert.deepEqual(sharing.calls.map(call => call[0]), ['11']);
+  assert.deepEqual(assigning.calls.map(call => call[0]), ['11', '12']);
+  assert.equal(sharing.batch().items[0].status, 'success');
+});
+
+test('a platform deadline detected during preflight survives pause, a shorter update, and reopening', async () => {
+  const h = host({kind: 'share'});
+  const id = h.queue.start(pairs);
+  h.queue.pause(id, '预查触发平台限流', 11000);
+  h.queue.pause(id, '平台要求继续等待', 16000);
+  h.queue.pause(id, '预查触发平台限流', 3000);
+  h.replies.shift()({kind: 'unknown'});
+  await settle();
+  h.queue.close();
+  const reopened = host({kind: 'share', storage: h.options.storage, clock: h.clock});
+  assert.equal(reopened.batch().retryAt, 16000);
+  await reopened.clock.advance(14999);
+  await reopened.queue.refresh(id);
+  reopened.queue.resume(id);
+  assert.deepEqual(reopened.checks, []);
+  assert.deepEqual(reopened.calls, []);
+  await reopened.clock.advance(1);
+  await reopened.queue.resume(id);
+  assert.deepEqual(reopened.checks, [['11','81']]);
+  assert.deepEqual(reopened.calls.map(call => call[0]), ['12']);
 });

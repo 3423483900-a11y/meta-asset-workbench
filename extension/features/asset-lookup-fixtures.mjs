@@ -2,7 +2,7 @@
 const asset = (businessId,name) => ({businessId,name});
 export const samplePixels = [
   asset('30001','商城结账'),asset('30002','新品转化'),asset('30003','会员注册'),
-  asset('30004','目录浏览'),asset('30005','线索收集'),asset('30006','活动页访问')
+  asset('30004','目录浏览'),asset('30005','线索收集'),asset('30006','活动页访问'),asset('30007','预约登记')
 ];
 export const sampleAccounts = [asset('40001','品牌投放'),asset('40002','电商推广'),asset('40003','停用测试账户')];
 export const sampleAgreements = [
@@ -13,11 +13,28 @@ const agreementAssets = {
   '50001':samplePixels.slice(0,2).map(row=>({...row,assetType:'pixel'})),
   '50002':[{...samplePixels[3],assetType:'pixel'},{...asset('60001','测试主页'),assetType:'page'}]
 };
-function role(context) {
+export function fixtureRole(context) {
   if (context?.mode !== 'fixture') return null;
   if (context.accountId==='10001' && context.bmId==='20001' && context.role==='A') return 'A';
   if (context.accountId==='10002' && context.bmId==='20002' && context.role==='B') return 'B';
   return null;
+}
+// Only synthetic changes are persisted. The fixture represents a local provider per Chrome profile.
+const sharedKey = pixelId => 'pixel.fixture.share.v1.' + pixelId;
+export function recordFixtureShare(pixelId) {
+  globalThis.localStorage.setItem(sharedKey(pixelId), 'pending');
+}
+export function fixtureAgreements() {
+  const additional = samplePixels.filter(row => globalThis.localStorage?.getItem(sharedKey(row.businessId)) === 'pending');
+  return [...sampleAgreements, ...additional.map(({businessId}) => ({
+    agreementId:'8'+businessId,sourceBmId:'20001',sourceBmName:'星河工作室',pixelIds:[businessId]
+  }))];
+}
+function assetsOf(agreementId) {
+  if (Object.hasOwn(agreementAssets,agreementId)) return agreementAssets[agreementId];
+  const agreement = fixtureAgreements().find(row => row.agreementId === agreementId);
+  return agreement && samplePixels.filter(row => agreement.pixelIds.includes(row.businessId))
+    .map(row => ({...row,assetType:'pixel'}));
 }
 const denied=()=>({ok:false,code:'SCOPE_DENIED',message:'当前账号和 BM 无法读取该样本'});
 function page(rows,input,matches) {
@@ -29,22 +46,24 @@ function page(rows,input,matches) {
 }
 export const fixtureHandlers = {
   listAdAccounts(input,context) {
-    const side=role(context);
+    const side=fixtureRole(context);
     if (!side) return denied();
     return page(side==='B'?sampleAccounts:[],input,row=>!input.businessId||row.businessId===input.businessId);
   },
   listPendingAgreements(input,context) {
-    if (role(context)!=='B') return denied();
-    return page(sampleAgreements,input,row=>(!input.agreementId||row.agreementId===input.agreementId)
+    if (fixtureRole(context)!=='B') return denied();
+    return page(fixtureAgreements(),input,row=>(!input.agreementId||row.agreementId===input.agreementId)
       && (!input.sourceBmId||row.sourceBmId===input.sourceBmId) && (!input.pixelId||row.pixelIds.includes(input.pixelId)));
   },
   listAgreementAssets(input,context) {
-    if (role(context)!=='B'||!Object.hasOwn(agreementAssets,input.agreementId)) return denied();
-    return {...page(agreementAssets[input.agreementId],input,row=>(!input.businessId||row.businessId===input.businessId)
+    if (fixtureRole(context)!=='B') return denied();
+    const rows=assetsOf(input.agreementId);
+    if (!rows) return denied();
+    return {...page(rows,input,row=>(!input.businessId||row.businessId===input.businessId)
       && (!input.assetType||row.assetType===input.assetType)),agreementId:input.agreementId};
   },
   listPixels(input,context) {
-    const side=role(context);
+    const side=fixtureRole(context);
     if (!side) return denied();
     const rows=side==='A'?samplePixels:samplePixels.slice(0,4);
     const found=row=>!input.businessId || row.businessId===input.businessId;

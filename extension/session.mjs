@@ -16,10 +16,11 @@ export class WorkbenchSession {
     const transport = this.adapterFor(selection.mode);
     this.adapter = {
       availability: operation => transport.availability(operation),
-      execute: (operation, input, context) => {
-        if (signal?.aborted || revision !== this.revision || !this.context ||
+      execute: (operation, input, context, {signal:requestSignal} = {}) => {
+        if (signal?.aborted || requestSignal?.aborted || revision !== this.revision || !this.context ||
             context?.accountId !== this.context.accountId || context?.bmId !== this.context.bmId) return unverified();
-        return transport.execute(operation, input, this.context, { signal });
+        const operationSignal = signal && requestSignal ? AbortSignal.any([signal,requestSignal]) : signal ?? requestSignal;
+        return transport.execute(operation, input, this.context, {signal:operationSignal});
       }
     };
     const input = selection.mode === 'fixture' ? selection : {};

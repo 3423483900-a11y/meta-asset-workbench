@@ -8,6 +8,24 @@ const readJSON = async (path) => JSON.parse(await readFile(new URL('../extension
 const environment = await createEnvironment({ readJSON, features: [] });
 const makeSession = () => new WorkbenchSession(environment.adapterFor);
 
+test('抽屉取消和身份变更都能中止同一读取，已取消的操作不会到达传输',async()=>{
+  const identity=new AbortController(),drawer=new AbortController(),requests=[];
+  const session=new WorkbenchSession(()=>({execute(op,input,context,{signal}){
+    if(op==='verifyIdentity') return {ok:true,data:{accountId:'1',bmId:'2',role:'A'}};
+    requests.push(signal);
+    return {ok:true,data:[]};
+  }}));
+  await session.verify({mode:'fixture'},identity.signal);
+  await session.adapter.execute('read',{},session.context,{signal:drawer.signal});
+  drawer.abort();
+  assert.equal(requests[0].aborted,true);
+  assert.equal((await session.adapter.execute('read',{},session.context,{signal:drawer.signal})).ok,false);
+  await session.adapter.execute('read',{},session.context,{signal:new AbortController().signal});
+  identity.abort();
+  assert.equal(requests[1].aborted,true);
+  assert.equal(requests.length,2);
+});
+
 test('从 A 切到 B 后显示各自核实的账号和 BM，授权缺失、失效和 BM 无法核实时停止业务操作', async () => {
   const session = makeSession();
   const choose = (role, scenario) => session.verify({mode:'fixture', role, scenario});

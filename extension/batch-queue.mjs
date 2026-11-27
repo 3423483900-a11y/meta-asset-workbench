@@ -8,10 +8,16 @@ const storagePrefix = 'pixel.batch.v1.';
 const sessionQueues = new WeakMap();
 const memoryScopes = new WeakMap();
 
+function latch() {
+  let resolve;
+  const promise = new Promise(release => { resolve = release; });
+  return {promise, resolve};
+}
+
 function claimScope(storage, prefix, locks, enter) {
   if (locks) {
     const stopped = new AbortController();
-    const held = Promise.withResolvers();
+    const held = latch();
     locks.request(prefix, {signal: stopped.signal}, () => {
       if (!stopped.signal.aborted) enter();
       return held.promise;
@@ -51,7 +57,7 @@ function confirmedItems(items, kind) {
 /** Reuse sessionSignal across feature mounts. Bind submit/check to the session adapter,
  * not to a drawer. Closing the view detaches its listener; ending the session closes the queue.
  * Browser localStorage isolates each Chrome profile, with a separate record per confirmed batch. */
-export function openBatchQueue({context, kind, submit, check, storage = localStorage,
+export function openBatchQueue({context, kind, submit, check, beforeSubmit, storage = localStorage,
   clock = systemClock, random = Math.random, sessionSignal, locks = globalThis.window?.navigator.locks}) {
   const {mode, accountId, bmId} = context;
   if (!businessId(accountId) || !businessId(bmId) || !['live','fixture'].includes(mode)) {
@@ -73,7 +79,8 @@ export function openBatchQueue({context, kind, submit, check, storage = localSto
   const checking = new Map();
   let closed = false;
   let owned = false;
-  const ready = Promise.withResolvers();
+  let sourceRestriction;
+  const ready = latch();
   let release;
   function loadRecords() {
     batches.clear();
@@ -94,6 +101,17 @@ export function openBatchQueue({context, kind, submit, check, storage = localSto
     clock.clearTimeout(timers.get(id));
     timers.delete(id);
   }
+  function restrictSource(reason, currentBatch) {
+    if (kind !== 'share' || !owned || closed) return;
+    sourceRestriction = reason || '来源 BM 分享受限';
+    for (const batch of batches.values()) {
+      if (batch !== currentBatch && !batch.items.some(row => row.status === 'queued')) continue;
+      batch.status = 'source-restricted';
+      batch.reason = sourceRestriction;
+      stopTimer(batch.id);
+      if (batch !== currentBatch) save(batch);
+    }
+  }
   function schedule(batch) {
     stopTimer(batch.id);
     if (closed || checking.has(batch.id) || batch.status !== 'running' || batch.items.some(i => i.status === 'in-flight')) return;
@@ -103,11 +121,20 @@ export function openBatchQueue({context, kind, submit, check, storage = localSto
       save(batch);
       return;
     }
+    if (sourceRestriction) return;
     const delay = batch.nextAt - clock.now();
     if (delay > 0) timers.set(batch.id, clock.setTimeout(() => schedule(batch), delay));
     else dispatch(batch, item);
   }
   async function dispatch(batch, item) {
+    if (beforeSubmit) {
+      let gate;
+      try { gate = beforeSubmit(structuredClone(item), context); } catch { /* Missing gate evidence pauses the batch. */ }
+      if (gate?.ok !== true) {
+        pause(batch.id, gate?.message || '提交契约暂时不可用，请重新核实');
+        return;
+      }
+    }
     item.status = 'in-flight';
     item.sentAt = clock.now();
     save(batch); // Persist the dispatch before the transport can observe it.
@@ -122,9 +149,13 @@ export function openBatchQueue({context, kind, submit, check, storage = localSto
   }
   function applyResult(batch, item, result, fromCheck = false) {
     // A read error describes the verification attempt, not the outcome of an earlier write.
-    const failureStatus = fromCheck ? 'unknown' : 'failed';
+    const checked = fromCheck || result.checked === true;
+    const failureStatus = checked ? 'unknown' : 'failed';
     const reason = result.reason ?? '';
     item.reason = reason;
+    if (checked) item.checkedAt = clock.now();
+    if (result.recheck === true) item.recheck = true;
+    else delete item.recheck;
     switch (result.kind) {
       case 'success':
         item.status = 'success';
@@ -143,17 +174,25 @@ export function openBatchQueue({context, kind, submit, check, storage = localSto
       case 'global-error':
         item.status = 'unknown';
         stopTimer(batch.id);
-        batch.status = 'paused';
-        batch.reason = reason || '平台要求暂停批次';
+        if (!['source-restricted', 'target-missing'].includes(batch.status)) {
+          batch.status = 'paused';
+          batch.reason = reason || '平台要求暂停批次';
+        }
         batch.retryAt = Math.max(batch.retryAt ?? 0, Number.isFinite(result.retryAt) ? result.retryAt : 0);
         break;
-      case 'target-missing':
-        if (kind === 'share') {
+      case 'target-missing': {
+        const currentTarget = batch.targetId ?? batch.items.find(row => row.status === 'queued')?.targetId ?? item.targetId;
+        if (kind === 'share' && batch.status !== 'source-restricted' && currentTarget === item.targetId) {
           batch.status = 'target-missing';
           batch.reason = '查询不到对应的 BM ID';
-          item.reason = fromCheck ? reason || '目标 BM 回查失败' : '目标 BM 查询失败';
+          item.reason = checked ? '目标 BM 回查失败' : '目标 BM 查询失败';
         }
         item.status = failureStatus;
+        break;
+      }
+      case 'source-restricted':
+        item.status = failureStatus;
+        restrictSource(reason, batch);
         break;
       case 'item-error':
         item.status = failureStatus;
@@ -162,12 +201,14 @@ export function openBatchQueue({context, kind, submit, check, storage = localSto
         item.status = 'unknown';
     }
   }
-  function pause(id, reason = '操作员已暂停') {
+  function pause(id, reason = '操作员已暂停', retryAt) {
     const batch = batches.get(id);
-    if (!owned || closed || batch?.status !== 'running') return;
+    if (!owned || closed || !batch) return;
+    if (batch.status !== 'running' && !(batch.status === 'paused' && Number.isFinite(retryAt))) return;
     stopTimer(id);
     batch.status = 'paused';
     batch.reason = reason;
+    if (Number.isFinite(retryAt)) batch.retryAt = Math.max(batch.retryAt ?? 0, retryAt);
     save(batch);
   }
   async function invoke(operation, item) {
@@ -177,24 +218,36 @@ export function openBatchQueue({context, kind, submit, check, storage = localSto
       return {kind: 'unknown', reason: '连接中断，结果待核验'};
     }
   }
-  function verify(id) {
-    if (checking.has(id)) return checking.get(id);
+  function verify(id, refreshPending = false) {
     const batch = batches.get(id);
     if (!owned || closed || !batch || batch.retryAt > clock.now()) return;
+    // A refresh can extend a recovery already in progress. Set iteration also
+    // visits appended rows, without reading a pixel twice in the same pass.
+    const active = checking.get(id);
+    const items = active?.items ?? new Set();
+    for (const row of batch.items) {
+      const pending = refreshPending && row.recheck === true && ['skipped', 'success'].includes(row.status);
+      if (row.status === 'unknown' || pending) items.add(row);
+    }
+    if (active) return active.work;
     const work = (async () => {
-      for (const item of batch.items.filter(row => row.status === 'unknown')) {
+      for (const item of items) {
+        const skipped = item.status === 'skipped';
         const result = await invoke(check, item);
         if (closed) return;
-        item.checkedAt = clock.now();
         applyResult(batch, item, result, true);
+        if (skipped) {
+          item.status = 'skipped';
+          if (result.kind !== 'success') item.recheck = true;
+        }
         save(batch);
-        if (result.kind === 'global-error') break;
+        if (['global-error', 'source-restricted'].includes(result.kind)) break;
       }
     })().finally(() => {
       checking.delete(id);
       schedule(batch);
     });
-    checking.set(id, work);
+    checking.set(id, {items, work});
     return work;
   }
   function recover(batch) {
@@ -205,8 +258,10 @@ export function openBatchQueue({context, kind, submit, check, storage = localSto
       batch.nextAt = clock.now() + Math.round(2000 + random() * 3000);
     }
     if (sent || batch.status === 'running') {
-      batch.status = 'paused';
-      batch.reason = '工作台已关闭';
+      if (batch.status !== 'source-restricted') {
+        batch.status = 'paused';
+        batch.reason = '工作台已关闭';
+      }
       save(batch);
     }
   }
@@ -233,9 +288,11 @@ export function openBatchQueue({context, kind, submit, check, storage = localSto
     start(items) {
       if (closed) throw new Error('工作台已关闭');
       if (!owned) throw new Error('同一身份的批次由其他工作台占用');
+      const confirmed = confirmedItems(items, kind);
+      if (sourceRestriction && confirmed.some(row => row.status === 'queued')) throw new Error(sourceRestriction);
       const id = crypto.randomUUID();
       const batch = {id, kind, status: 'running', reason: '', nextAt: 0,
-        items: confirmedItems(items, kind)};
+        items: confirmed};
       batches.set(id, batch);
       save(batch);
       schedule(batch);
@@ -250,7 +307,8 @@ export function openBatchQueue({context, kind, submit, check, storage = localSto
         const other = JSON.parse(storage.getItem(key));
         if (other && other.status !== 'finished') { hasOtherPaused = true; break; }
       }
-      return {batches: structuredClone([...batches.values()]), hasOtherPaused, ...(!owned && !closed ? {busy: true} : {})};
+      return {batches: structuredClone([...batches.values()]), hasOtherPaused,
+        ...(sourceRestriction ? {sourceRestriction} : {}), ...(!owned && !closed ? {busy: true} : {})};
     },
     resume(id) {
       const batch = batches.get(id);
@@ -276,18 +334,31 @@ export function openBatchQueue({context, kind, submit, check, storage = localSto
       batch.reason = '已放弃未执行项';
       save(batch);
     },
-    correctTarget(id, targetId) {
+    correctTarget(id, targetId, reviewedItems) {
       const batch = batches.get(id);
       if (!owned || closed || batch?.status !== 'target-missing') return;
       const remaining = batch.items.filter(row => row.status === 'queued');
       if (typeof targetId !== 'string' || !/^\d+$/.test(targetId) || remaining.some(row => row.targetId === targetId)) {
         throw new Error('请重新核对新的目标 BM ID');
       }
-      for (const row of remaining) row.targetId = targetId;
+      if (reviewedItems !== undefined) {
+        const reviewed = confirmedItems(reviewedItems, kind);
+        const byPixel = new Map(reviewed.map(row => [row.pixelId, row]));
+        if (reviewed.length !== remaining.length || reviewed[0].targetId !== targetId ||
+            remaining.some(row => !byPixel.has(row.pixelId))) {
+          throw new Error('请重新核对未提交的像素和目标 BM ID');
+        }
+        batch.items = batch.items.map(row => row.status === 'queued' ? byPixel.get(row.pixelId) : row);
+      } else {
+        for (const row of remaining) row.targetId = targetId;
+      }
+      batch.targetId = targetId;
       batch.status = 'paused';
+      save(batch);
       this.resume(id);
+      return id;
     },
-    close, pause, check: verify
+    close, pause, check: verify, refresh: id => verify(id, true), restrictSource: reason => restrictSource(reason)
   };
   sessionQueuesByScope?.set(prefix, queue);
   sessionSignal?.addEventListener('abort', close, {once: true});

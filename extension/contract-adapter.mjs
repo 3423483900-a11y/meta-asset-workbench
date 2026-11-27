@@ -1,3 +1,5 @@
+import {fieldName,validFields} from './contract-fields.mjs';
+
 export function failure(code, message) {
   return { ok: false, code, message };
 }
@@ -9,7 +11,11 @@ function supported(contract, method) {
   if (!/^v\d+\.\d+$/.test(contract.apiVersion) || !Array.isArray(contract.path) || !contract.path.length) return false;
   if (!contract.path.every(part => /^(\w+|\{\w+\})$/.test(part) && !privateFields.has(part))) return false;
   if (!Array.isArray(contract.params) || !contract.params.every(key => /^\w+$/.test(key) && !privateFields.has(key))) return false;
-  return !Object.keys(contract).some(key => privateFields.has(key)) && Array.isArray(contract.responsePath);
+  const names=contract.paramNames;
+  if (names!==undefined && (!names || typeof names!=='object' || Array.isArray(names) ||
+      !Object.entries(names).every(([key,name])=>contract.params.includes(key) && fieldName(name)))) return false;
+  return !Object.keys(contract).some(key => privateFields.has(key)) && Array.isArray(contract.responsePath) &&
+    contract.responsePath.every(fieldName) && (contract.responseFields === undefined || validFields(contract.responseFields));
 }
 
 export class ContractTransportAdapter {
