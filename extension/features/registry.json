@@ -1,4 +1,5 @@
 [
   { "module": "./asset-lookup.mjs", "contracts": "./asset-lookup.contracts.json" },
-  { "module": "./share.mjs", "contracts": "./share.contracts.json" }
+  { "module": "./share.mjs", "contracts": "./share.contracts.json" },
+  { "module": "./accept.mjs", "contracts": "./accept.contracts.json" }
 ]

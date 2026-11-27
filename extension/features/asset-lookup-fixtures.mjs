@@ -24,15 +24,33 @@ const sharedKey = pixelId => 'pixel.fixture.share.v1.' + pixelId;
 export function recordFixtureShare(pixelId) {
   globalThis.localStorage.setItem(sharedKey(pixelId), 'pending');
 }
-export function fixtureAgreements() {
+export function allFixtureAgreements() {
   const additional = samplePixels.filter(row => globalThis.localStorage?.getItem(sharedKey(row.businessId)) === 'pending');
   return [...sampleAgreements, ...additional.map(({businessId}) => ({
     agreementId:'8'+businessId,sourceBmId:'20001',sourceBmName:'星河工作室',pixelIds:[businessId]
   }))];
 }
-function assetsOf(agreementId) {
+export const acceptedKey = id => 'pixel.fixture.accept.v1.'+id;
+export function isAccepted(id) {
+  return Boolean(globalThis.localStorage?.getItem(acceptedKey(id)));
+}
+export function fixtureAgreements() {
+  return allFixtureAgreements().filter(a=>!isAccepted(a.agreementId));
+}
+export function acceptedPixel(pixelId) {
+  return allFixtureAgreements().some(a=>isAccepted(a.agreementId) && a.pixelIds.includes(pixelId));
+}
+export function fixturePermissions(pixelId) {
+  if (acceptedPixel(pixelId)) {
+    const delayed=pixelId==='30002' && !globalThis.localStorage?.getItem('pixel.fixture.permission.visible.30002');
+    return {advertise:true,analyzeEvents:delayed?null:true};
+  }
+  const granted = ['30003','30004'].includes(pixelId) ? true : pixelId==='30005' ? null : false;
+  return {advertise:granted,analyzeEvents:granted};
+}
+export function assetsOf(agreementId) {
   if (Object.hasOwn(agreementAssets,agreementId)) return agreementAssets[agreementId];
-  const agreement = fixtureAgreements().find(row => row.agreementId === agreementId);
+  const agreement = allFixtureAgreements().find(row => row.agreementId === agreementId);
   return agreement && samplePixels.filter(row => agreement.pixelIds.includes(row.businessId))
     .map(row => ({...row,assetType:'pixel'}));
 }
@@ -65,7 +83,7 @@ export const fixtureHandlers = {
   listPixels(input,context) {
     const side=fixtureRole(context);
     if (!side) return denied();
-    const rows=side==='A'?samplePixels:samplePixels.slice(0,4);
+    const rows=side==='A'?samplePixels:samplePixels.filter((row,index)=>index<4 || acceptedPixel(row.businessId));
     const found=row=>!input.businessId || row.businessId===input.businessId;
     const result=page(rows,input,found);
     if (side==='A' && input.businessId && result.page_info?.has_next_page===false && !rows.some(found))

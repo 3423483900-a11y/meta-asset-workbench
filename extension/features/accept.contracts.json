@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "description": "接收方本地测试契约。协议回执与逐像素投放权限分别核实。",
+  "fixture": {
+    "reads": { "readAgreementStatus": {}, "readReceiverPermissions": {} },
+    "writes": { "acceptAgreement": {} }
+  }
+}

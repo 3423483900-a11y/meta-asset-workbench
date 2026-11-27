@@ -1,0 +1,83 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { WorkbenchSession } from '../extension/session.mjs';
+
+const receiver = {role:'B', accountId:'101', bmId:'201'};
+const accept = 'acceptAgreement';
+const assign = 'assignPixel';
+
+function setup() {
+  const entries = new Map(), sent = [];
+  const storage = {
+    getItem: key => entries.get(key) ?? null,
+    setItem: (key, value) => entries.set(key, value),
+    removeItem: key => entries.delete(key)
+  };
+  let now = 1000, identity = receiver, reply;
+  const open = () => new WorkbenchSession(() => ({
+    availability: () => ({ok:true}),
+    execute(operation) {
+      if (operation === 'verifyIdentity') return {ok:true,data:identity};
+      sent.push(operation);
+      const result = reply;
+      reply = undefined;
+      return result ?? {ok:true,data:[]};
+    }
+  }), {storage, now:() => now});
+  return {open, sent, at:time => { now = time; }, as:value => { identity = value; },
+    next:value => { reply = value; }};
+}
+
+for (const code of ['AUTH_EXPIRED','LOGIN_REQUIRED','SECURITY_CHALLENGE','RATE_LIMITED']) {
+  test(code + ' 后，另一入口停止读取和提交，重新核实身份后可继续', async () => {
+    const h = setup(), session = h.open();
+    await session.verify({mode:'fixture'});
+    const stop = {ok:false, code, message:'平台要求暂停'};
+    h.next(stop);
+    assert.deepEqual(await session.adapter.execute(accept, {}, session.context), stop);
+    assert.deepEqual(session.adapter.availability(assign), stop);
+    for (const operation of ['readReceiverPermissions',assign]) {
+      assert.deepEqual(await session.adapter.execute(operation, {}, session.context), stop);
+    }
+    assert.deepEqual(h.sent, [accept]);
+    await session.verify({mode:'fixture'});
+    assert.equal((await session.adapter.execute(assign, {}, session.context)).ok, true);
+    assert.deepEqual(h.sent, [accept,assign]);
+  });
+}
+
+test('同一模式、账号和 BM 重新核实或重开后仍须等到平台指定时间，其余身份与模式独立', async () => {
+  const h = setup(), session = h.open();
+  await session.verify({mode:'fixture'});
+  const stop = {ok:false, code:'RATE_LIMITED', message:'请稍后重试', retryAt:7000};
+  h.next(stop);
+  await session.adapter.execute(assign, {}, session.context);
+  await session.verify({mode:'fixture'});
+  assert.deepEqual(session.adapter.availability(accept), stop);
+
+  const reopened = h.open();
+  for (const [mode, identity] of [
+    ['fixture',{...receiver,bmId:'202'}], ['fixture',{...receiver,accountId:'102'}], ['live',receiver]
+  ]) {
+    h.as(identity);
+    await reopened.verify({mode});
+    assert.equal((await reopened.adapter.execute(accept, {}, reopened.context)).ok, true);
+  }
+  h.at(6999);
+  await reopened.verify({mode:'fixture'});
+  assert.deepEqual(await reopened.adapter.execute(accept, {}, reopened.context), stop);
+  assert.deepEqual(h.sent, [assign,accept,accept,accept]);
+  h.at(7000);
+  assert.equal(reopened.adapter.availability(accept).ok, true);
+  assert.equal((await reopened.adapter.execute(accept, {}, reopened.context)).ok, true);
+});
+
+test('明确的协议拒绝允许立即回查协议，也保留广告账户分配入口', async () => {
+  const h = setup(), session = h.open();
+  await session.verify({mode:'fixture'});
+  h.next({ok:false, code:'AGREEMENT_REJECTED', message:'协议已拒绝'});
+  await session.adapter.execute(accept, {}, session.context);
+  assert.equal(session.adapter.availability(assign).ok, true);
+  assert.equal((await session.adapter.execute('readAgreementStatus', {}, session.context)).ok, true);
+  assert.deepEqual(h.sent, [accept,'readAgreementStatus']);
+});

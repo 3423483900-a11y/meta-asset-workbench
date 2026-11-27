@@ -1,13 +1,8 @@
-import {samplePixels, fixtureRole, fixtureAgreements, recordFixtureShare} from './asset-lookup-fixtures.mjs';
+import {samplePixels, fixtureRole, fixtureAgreements, fixturePermissions, recordFixtureShare} from './asset-lookup-fixtures.mjs';
 
 function checkScope({sourceBmId,targetBmId},context) {
   if (fixtureRole(context)!=='A' || sourceBmId!==context.bmId || !/^\d+$/.test(targetBmId))
     return {ok:false,code:'SCOPE_DENIED',message:'无法核实当前分享范围'};
-}
-
-export function fixturePermissions(pixelId) {
-  const granted = ['30003','30004'].includes(pixelId) ? true : pixelId==='30005' ? null : false;
-  return {advertise:granted,analyzeEvents:granted};
 }
 
 export const fixtureHandlers={

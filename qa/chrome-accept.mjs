@@ -1,0 +1,36 @@
+import assert from 'node:assert/strict';
+import {fileURLToPath} from 'node:url';
+import {withWorkbench,waitFor} from './chrome-driver.mjs';
+import {controls} from './workbench-actions.mjs';
+
+const directory=process.argv[2]||fileURLToPath(new URL('../extension/',import.meta.url));
+await withWorkbench(directory,async open=>{
+  let page=await open(),ui=controls(page);
+  await ui.identity('B');
+  await ui.button('接收共享协议');
+  await ui.contains('#feature-root','50002');
+  await ui.click('[data-agreement-id="50002"]');
+  await ui.contains('dialog[open]','Meta 后台');
+  assert.equal(await page.evaluate('Boolean(document.querySelector("#accept-review:not(:disabled)"))'),false);
+  await ui.click('dialog[open] header button');
+  await ui.input('#accept-pixel','30002');
+  await page.evaluate('document.querySelector("#accept-filter").requestSubmit()');
+  await ui.contains('#feature-root','50001');
+  await ui.click('[data-agreement-id="50001"]');
+  await ui.contains('dialog[open]','30001');
+  await ui.contains('dialog[open]','30002');
+  await ui.click('#accept-review');
+  await ui.contains('dialog[open]','30002');
+  await ui.click('#accept-confirm');
+  await ui.contains('dialog[open]','已接受，待验证');
+  await ui.contains('dialog[open]','已完成');
+  await ui.click('#accept-refresh');
+  await waitFor('刷新后两颗像素均已完成',()=>page.evaluate('document.querySelector("dialog[open]")?.innerText.split("已完成").length >= 3'));
+  await page.close();
+  page=await open();ui=controls(page);
+  await ui.button('接收共享协议');
+  await ui.click('#accept-progress');
+  await ui.contains('dialog[open]','50001');
+  await ui.contains('dialog[open]','已完成');
+  console.log('B 端拦截混合协议，按单颗像素筛选后核对整份协议，接受、逐项回查及重开后查询进度均通过。');
+});
