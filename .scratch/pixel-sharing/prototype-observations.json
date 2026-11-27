@@ -1,0 +1,397 @@
+{
+  "observedDate": "2026-11-27",
+  "timeZone": "Asia/Shanghai",
+  "browserProfile": "fb蓝标",
+  "tabGroup": "codex测试",
+  "businessOperationsSubmitted": { "像素分享": 0, "接受共享协议": 0, "广告账户分配": 0 },
+  "aliases": {
+    "A": "分享方 BM，界面名称为 Dsa012",
+    "B": "白名单内接收方 BM，界面名称为 Ew011",
+    "P1": "白名单内指定像素的界面编号，界面名称为 1",
+    "OBJ1": "A 端 P1 详情响应中 asset.id 的值",
+    "C1": "B 端本次选中并按编号搜索的广告账户，其编号取自详情界面",
+    "C1_OBJ": "B 端 C1 详情中的资产对象 ID；与广告账户可见编号 C1 不同"
+  },
+  "browserContext": "A、B 网页位于同一个 Chrome 配置的两个标签页。两个独立 FB 账号的登录上下文尚未验证。",
+  "observations": [
+    {
+      "id": "A-UI-01",
+      "source": "手动界面观察",
+      "screen": "A 端 P1 详情",
+      "observed": {
+        "所有者": "A",
+        "像素名称": "1",
+        "显示的像素编号": "P1",
+        "与白名单编号一致": true
+      }
+    },
+    {
+      "id": "A-UI-02",
+      "source": "手动界面观察",
+      "screen": "A 端 P1 合作伙伴页",
+      "observed": {
+        "已指定合作伙伴数": 0,
+        "指定合作伙伴按钮": "禁用",
+        "待处理合作伙伴": "另列待处理合作伙伴，非目标接收方 Ew011"
+      }
+    },
+    {
+      "id": "A-UI-03",
+      "source": "手动界面观察",
+      "screen": "A 端申请页 · 需要审核",
+      "observed": "未显示项目"
+    },
+    {
+      "id": "A-JSON-01",
+      "source": "Chrome DevTools 网页响应 JSON 预览",
+      "screen": "A 端申请页 · 需要审核",
+      "fields": {
+        "$.data.business.pendingRequests.count": 0
+      },
+      "scope": "申请页的待处理请求计数。像素共享协议列表仍待单独观察。"
+    },
+    {
+      "id": "A-JSON-02",
+      "source": "Chrome DevTools 网页响应 JSON 预览",
+      "screen": "A 端 P1 详情",
+      "fields": {
+        "$.data.asset.__typename": "OffsiteSignalContainerBusinessObject",
+        "$.data.asset.assetType": "EVENTS_DATASET_NEW",
+        "$.data.asset.assetName": "1",
+        "$.data.asset.assignedUsers.count": 1,
+        "$.data.asset.id": "OBJ1"
+      },
+      "uiComparison": "OBJ1 与 A-UI-01 显示的 P1 编号不同。",
+      "scope": "人员计数仅描述详情中的已分配用户。资产类型来自详情对象；接收方 BM 的所需投放权限及共享协议内各项资产的类型仍待单独观察。"
+    },
+    {
+      "id": "B-UI-01",
+      "source": "手动界面观察",
+      "screen": "B 端像素／数据集列表",
+      "observed": "未添加数据集"
+    },
+    {
+      "id": "B-JSON-01",
+      "source": "Chrome DevTools 网页响应 JSON 预览",
+      "screen": "B 端像素／数据集列表",
+      "fields": {
+        "$.data.business.id": "B",
+        "$.data.business.owned_objects.count_up_to": 0
+      },
+      "scope": "该计数覆盖当前响应中的 owned_objects。已共享像素的权限及列表第二页行为仍待核验。"
+    },
+    {
+      "id": "B-JSON-02",
+      "source": "Chrome DevTools 网页响应 JSON 预览",
+      "screen": "已登录网页中的 BM 范围读取",
+      "matchedNode": {
+        "$.data.viewer.meta_business_scoping.business_scopes.edges[*].node.scope_id": "B",
+        "$.data.viewer.meta_business_scoping.business_scopes.edges[*].node.scope_name": "Ew011"
+      },
+      "pagination": {
+        "范围": "同一 business_scopes 节点集",
+        "page_info.has_next_page": false,
+        "page_info.end_cursor": { "值的类型": "字符串", "非空": true }
+      },
+      "scope": "已登录网页的 BM 范围列表中存在上述匹配项。像素分页、广告账户分页和独立扩展标签页鉴权均待单独验证。"
+    },
+    {
+      "id": "B-UI-02",
+      "source": "手动界面观察",
+      "screen": "B 端申请页 · 需要审核",
+      "observed": "No requests need review"
+    },
+    {
+      "id": "B-JSON-03",
+      "source": "Chrome DevTools 网页响应 JSON 预览",
+      "screen": "B 端申请页 · 需要审核",
+      "fields": {
+        "$.data.business.id": "B",
+        "$.data.business.pendingRequests.count": 0
+      },
+      "scope": "申请页显示 B 的待处理请求计数为零。是否存在包含目标像素且可接受的共享协议仍待核验。"
+    },
+    {
+      "id": "B-UI-03",
+      "source": "手动界面观察",
+      "screen": "B 端广告账户列表及 C1 详情",
+      "observed": {
+        "搜索前当前可见数据行数": 7,
+        "其中标有「已停用」的行数": 7,
+        "C1 所有者": "外部 BM",
+        "C1 详情提示": "广告账户受限，无法投放广告"
+      }
+    },
+    {
+      "id": "B-UI-04",
+      "source": "手动界面观察",
+      "screen": "B 端广告账户列表",
+      "action": "在「按名称或编号搜索」中输入当前详情所示的广告账户编号 C1。",
+      "observed": {
+        "输入前可见数据行数": 7,
+        "输入后可见数据行数": 1
+      }
+    },
+    {
+      "id": "B-JSON-04",
+      "source": "Chrome DevTools 网页响应 JSON 预览",
+      "screen": "B 端广告账户列表",
+      "associatedAction": "B-UI-04",
+      "network": { "path": "/api/graphql/", "httpStatus": 200, "新增响应数": 1 },
+      "fields": {
+        "$.data.node.id": "B",
+        "$.data.node.connected_objects.edges[*].node.__typename": "AdAccount",
+        "$.data.node.connected_objects.edges[*].node.assetType": "AD_ACCOUNT",
+        "$.data.node.connected_objects.edges[*].node.business_object_relationship_to_business": "AGENCY",
+        "$.data.node.connected_objects.edges[*].nameColumn.legacy_account_id": "C1",
+        "$.data.node.connected_objects.edges[*].nameColumn.bizkit_settings_render_strategy_no_business_id.business_object.business_object_ui_id": "C1",
+        "$.data.node.connected_objects.page_info.has_next_page": false,
+        "$.data.node.connected_objects.page_info.end_cursor": { "值的类型": "字符串", "非空": true }
+      },
+      "scope": "两个 C1 字段值均与界面详情的广告账户编号相同。分页字段属于本次编号搜索响应。广告账户全列表数量、第二页行为及分配提交时的账户级错误码仍待验证。"
+    },
+    {
+      "id": "B-UI-05",
+      "source": "手动界面观察",
+      "screen": "B 端数据集和 Pixel 像素代码",
+      "action": "输入 P1 的像素编号搜索。",
+      "observed": "找不到数据集"
+    },
+    {
+      "id": "B-JSON-05",
+      "source": "Chrome DevTools 网页响应 JSON 预览",
+      "screen": "B 端数据集和 Pixel 像素代码",
+      "associatedAction": "B-UI-05",
+      "network": { "host": "business.facebook.com", "path": "/api/graphql/", "method": "POST", "httpStatus": 200, "新增响应数": 1 },
+      "fields": {
+        "$.data.node.id": "B",
+        "$.data.node.connected_objects.edges": [],
+        "$.data.node.connected_objects.page_info.has_next_page": false,
+        "$.data.node.connected_objects.page_info.end_cursor": null
+      },
+      "absentFields": ["$.errors"]
+    },
+    {
+      "id": "A-UI-04",
+      "source": "手动界面观察",
+      "screen": "A 端数据集和 Pixel 像素代码",
+      "action": "输入与 B-UI-05 相同的 P1 像素编号搜索。",
+      "observed": { "搜索后可见数据行数": 1 }
+    },
+    {
+      "id": "A-JSON-03",
+      "source": "Chrome DevTools 网页响应 JSON 预览",
+      "screen": "A 端数据集和 Pixel 像素代码",
+      "associatedAction": "A-UI-04",
+      "network": { "类型": "GraphQL", "新增响应数": 1 },
+      "fields": {
+        "$.data.node.connected_objects.edges[*].node.business_object_relationship_to_business": "OWNER",
+        "$.data.node.connected_objects.edges[*].node.assetType": "EVENTS_DATASET_NEW",
+        "$.data.node.connected_objects.edges[*].nameColumn.bizkit_settings_render_strategy_no_business_id.business_object.business_object_name": "1"
+      },
+      "comparison": "同一 P1 编号在 A 端有一行结果，在 B 端此次搜索为空。仅凭 B 端空结果，无法判断像素不存在、已授权或永久禁止。"
+    },
+    {
+      "id": "A-UI-05",
+      "source": "手动界面观察",
+      "screen": "A 端 P1 合作伙伴页",
+      "action": "再次打开 P1 的「合作伙伴」，查看「指定合作伙伴」按钮提示。",
+      "observed": {
+        "已指定合作伙伴数": 0,
+        "指定合作伙伴按钮": "灰色，已禁用",
+        "按钮提示原文": "刚使用 Facebook 产品的业务账户在遵守我们的政策数周后，即可通过分配来自其他业务账户的合作伙伴来共享此资产。"
+      },
+      "scope": "提示说明此按钮当前受限。确切解锁日期及对应的 GraphQL 错误码均未取得。",
+      "submissions": { "已向目标 B 提交": false, "已向示例无效 BM 写入": false }
+    },
+    {
+      "id": "A-UI-06",
+      "source": "手动界面观察",
+      "screen": "A 端 P1 合作伙伴页",
+      "action": "在合作伙伴列表搜索框输入 B 的编号，然后清除搜索。",
+      "observed": { "输入后": "找不到合作伙伴", "清除后": "恢复显示其他合作伙伴" },
+      "scope": "此搜索作用于当前资产的合作伙伴列表；此次操作无法检验提交前的外部 BM 全局预查。"
+    },
+    {
+      "id": "A-JSON-04",
+      "source": "Chrome DevTools 网页响应 JSON 预览",
+      "screen": "A 端 P1 合作伙伴页",
+      "associatedAction": "A-UI-06",
+      "network": { "path": "/api/graphql/", "操作阶段": "清除搜索后" },
+      "fields": {
+        "$.data.node.id": "OBJ1",
+        "$.data.node.__typename": "OffsiteSignalContainerBusinessObject",
+        "$.data.node.partner_agencies.count": 1,
+        "$.data.node.partner_agencies.edges[*].node.asset_assigned_permissions.__typename": "BusinessAssetPartnerAssignedPermissionsPendingPartner",
+        "$.data.node.partner_agencies.edges[*].node.asset_assigned_permissions.assigned_permission_tasks_summary.with_access_type_prefix": "完全访问权限"
+      },
+      "sameValues": [
+        ["$.data.node.partner_agencies.edges[*].node.id", "$.data.node.partner_agencies.edges[*].node.asset_assigned_permissions.agency_business.id"],
+        ["$.data.node.partner_agencies.edges[*].node.name", "$.data.node.partner_agencies.edges[*].node.asset_assigned_permissions.agency_business.name"]
+      ],
+      "comparison": "两对字段分别指向同一个非 B 合作伙伴的编号和名称，原值省略。同一界面操作另有两份 count 为 0、edges 为空数组的响应。",
+      "scope": "该伙伴处于待处理状态。此次未取得协议 ID、目标 B 的伙伴条目或所需投放权限的逐项枚举。请求方法、操作标识及原始变量均未核验。"
+    },
+    {
+      "id": "FS-UI-01",
+      "source": "远端工作台界面观察",
+      "screen": "https://fbspider.com/#/pixel/index",
+      "observed": { "标签组": "codex测试", "版本": "3.4", "当前记录数": 3, "当前记录中匹配 P1、A 或 B 的项数": 0 },
+      "scope": "未点击全量刷新，未取得与指定资产匹配的请求和回包。"
+    },
+    {
+      "id": "FS-SRC-01",
+      "source": "扩展源码静态检查",
+      "screen": "v3.4 清单与后台 worker",
+      "observed": {
+        "扩展清单": "Manifest V3",
+        "host_permissions": ["https://facebook.com/*", "https://*.facebook.com/*", "https://*.fbcdn.net/*", "https://api.fbspider.com/*", "https://fbspider.com/*"],
+        "静态规则集数": 0,
+        "安装或启动时同步的动态规则数": 12,
+        "其中修改请求头": 11,
+        "其中放行": 1,
+        "涉及的来源头名称": ["Origin", "Referer"]
+      },
+      "scope": "记录的是扩展版本中的设计；规则运行时是否生效、目标业务操作是否需要这些规则均未验证。"
+    },
+    {
+      "id": "FS-SRC-03",
+      "source": "fbspider 3.4 发行包静态复核",
+      "files": {
+        "background.js": "C19FE914271D661749559B56F9BCE7653962DD667CC7EC7379DA9B1560CF024D",
+        "content/content-main.js": "6BB42EA6EC9CD9CFF93AF877ED5CE18669821C9ED6EBCA050B57756783570D67"
+      },
+      "observed": {
+        "message": "SharePixel",
+        "firstHop": "工作台页面消息由 content-main.js 转给本地扩展运行时，再将回调结果交还页面。",
+        "directHttpInThisBridgeBranch": false,
+        "backendLiteralOutsideSharePixelUrl": 0,
+        "SharePixelUrlOccurrencesInBackground": 1,
+        "siteOrigin": "https://fbspider.com",
+        "apiOrigin": "https://api.fbspider.com"
+      },
+      "scope": "后续后台分支、最终 HTTP 目的地、是否发生写入均未从这条静态链得到验证。"
+    },
+    {
+      "id": "FS-SRC-02",
+      "source": "扩展源码静态检查",
+      "screen": "v3.4 后台 worker 的 Graph 读取",
+      "observed": {
+        "部分读取指向": "adsmanager-graph.facebook.com",
+        "BM": "GET 包含 id、name、permitted_roles、sharing_eligibility_status，并有伙伴关系读取。",
+        "像素": "配置含 owned_pixels.limit(1)。",
+        "广告账户": "读取 owned_ad_accounts、client_ad_accounts 及 account_id。",
+        "关系": "读取 assigned_users、assigned_partners、permissible_ad_accounts，每项限 100；这些读取中未见逐项判错或翻页处理。"
+      },
+      "scope": "未调用这些 Graph 读取，无法据此确认 P1；源码中未找到足以闭合像素分享、协议接受或新增分配的写入及回查链。以上字段不构成原生网页契约。"
+    },
+    {
+      "id": "B-UI-06",
+      "source": "手动界面观察",
+      "screen": "B 端 C1 广告账户详情 · 已绑定的资产",
+      "action": "用详情中可见的广告账户编号核对 C1，打开「已绑定的资产」页签。",
+      "observed": { "广告账户": "受限", "页签加载完成后的文字": "未绑定任何资产" }
+    },
+    {
+      "id": "B-JSON-06",
+      "source": "Chrome DevTools 原生网页请求与响应观察",
+      "screen": "B 端 C1 广告账户详情 · 已绑定的资产",
+      "associatedAction": "B-UI-06",
+      "action": "刷新页面，在 Network 人工核对四份按目标资产类型读取关联列表的请求及响应。",
+      "network": {
+        "已核对请求数": 4,
+        "fb_api_req_friendly_name": "BizKitSettingsAssetToAssetConnectionListContainerQuery",
+        "doc_id": "28567553616195545",
+        "标识适用范围": "本次网页构建观察到的只读操作标识",
+        "PIXEL 请求头核实": { "host": "business.facebook.com", "path": "/api/graphql/", "method": "POST", "httpStatus": 200 }
+      },
+      "observedVariableFields": {
+        "businessID": "B",
+        "fromAssetID": "C1_OBJ",
+        "toAssetType": ["BUSINESS_RESOURCE_GROUP", "INSTAGRAM_ACCOUNT_V2", "EVENTS_DATASET_NEW", "PIXEL"],
+        "searchTerm": null
+      },
+      "commonResponseFields": {
+        "$.data.fromAsset.id": "C1_OBJ",
+        "$.data.fromAsset.assetID": "C1_OBJ",
+        "$.data.fromAsset.__typename": "AdAccount",
+        "$.data.fromAsset.assetType": "AD_ACCOUNT",
+        "$.data.fromAsset.assetName": { "与 C1 详情显示名相同": true },
+        "$.data.fromAsset.connectedAssets.edges": [],
+        "$.data.fromAsset.connectedAssets.page_info.has_next_page": false,
+        "$.data.fromAsset.connectedAssets.page_info.end_cursor": null
+      },
+      "absentFields": ["$.errors"],
+      "scope": "本次 C1 视角下，PIXEL 和 EVENTS_DATASET_NEW 两种读取均无可见关联。未做缺参试验，字段必填性未知。已关联正例、写后回查及错误码仍缺实证。"
+    },
+    {
+      "id": "A-JSON-05",
+      "source": "Chrome DevTools 原生网页请求与响应观察",
+      "screen": "A 端 P1 合作伙伴页",
+      "associatedAction": "A-UI-06",
+      "action": "在原生伙伴筛选框逐键输入 B 的完整数字编号，确认输入值和「找不到合作伙伴」，在 Network 将三份请求逐份与其返回对应。结束后清空筛选并确认待处理伙伴栏恢复。",
+      "network": {
+        "已核对请求数": 3,
+        "fb_api_req_friendly_name": "BizKitAssetAssignedPartnersListPaginationQuery",
+        "doc_id": "29190398123920880",
+        "待处理分组请求头核实": {"host": "business.facebook.com", "path": "/api/graphql/", "method": "POST", "httpStatus": 200}
+      },
+      "commonObservedVariables": {
+        "assetID": "OBJ1",
+        "id": "OBJ1",
+        "businessID": "A",
+        "searchTerm": "B 的完整数字编号",
+        "count": 10,
+        "cursor": null,
+        "surface": "BIZKIT_SETTINGS"
+      },
+      "observedFilters": [
+        {"includePendingRequestsOnly": false, "assetPermissionAccessType": "FULL_CONTROL"},
+        {"includePendingRequestsOnly": false, "assetPermissionAccessType": "PARTIAL_ACCESS"},
+        {"includePendingRequestsOnly": true, "assetPermissionAccessType": null}
+      ],
+      "commonResponseFields": {
+        "$.data.node.id": "OBJ1",
+        "$.data.node.__typename": "OffsiteSignalContainerBusinessObject",
+        "$.data.node.partner_agencies.count": 0,
+        "$.data.node.partner_agencies.edges": [],
+        "$.data.node.partner_agencies.page_info.has_next_page": false,
+        "$.data.node.partner_agencies.page_info.end_cursor": null
+      },
+      "scope": "三条是同一资产的只读伙伴筛选；访问类型是筛选值，不能用作分享的固定投放权限。未验证缺参行为。A-JSON-04 是清除筛选后的不同样本；其正例属于另一伙伴。B 的 BM 已从其自身页面独立核实。此次搜索不能判定任意外部 BM 的存在性。",
+      "captureNote": "复核时一次粘贴使筛选框出现任务说明文字。已清空并剔除这次采样。这里的三条均逐份核实 searchTerm 为 B 的数字编号。"
+    }
+  ],
+  "closeout": {
+    "stage": "允许按受限测试环境的证据交回主会话，进入 /to-spec 与 /to-tickets",
+    "writeContractFile": "prototype-write-contracts.json",
+    "browserFollowup": "目标窗口的 codex测试 组内可见 fbspider 像素管理标签，Windows 浏览器工具在切换时无法可靠确认 URL 并终止控制。本轮未点击工作台刷新或发起业务写入。",
+    "writesRequiredForHandoff": false
+  },
+  "errorMappings": [
+    {"case": "查询不到对应的像素 ID", "status": "未观察到明确不存在错误", "code": null, "subcode": null, "evidence": ["A-JSON-03", "B-JSON-05"], "observed": "同一 P1 在 A 命中，在 B 返回 HTTP 200、空列表且无顶层 errors。"},
+    {"case": "查询不到对应的 BM ID", "status": "缺少无效目标的明确返回", "code": null, "subcode": null, "evidence": ["A-JSON-05", "B-JSON-02"], "observed": "已知存在的 B 在 P1 伙伴筛选结果为空。"},
+    {"case": "新 BM 分享受限", "status": "仅 UI 提示", "code": null, "subcode": null, "evidence": ["A-UI-05"], "observed": "分享入口禁用，无写回包。"},
+    {"case": "目标广告账户不可用或无权限", "status": "界面受限，缺少账户级写入错误", "code": null, "subcode": null, "evidence": ["B-UI-03", "B-UI-06", "B-JSON-06"]},
+    {"case": "单像素或单项失败", "status": "未取得写入失败样本", "code": null, "subcode": null},
+    {"case": "登录失效、平台限流、安全验证", "status": "三类均无对应响应样本", "httpStatus": null, "code": null, "subcode": null}
+  ],
+  "interpretationRules": [
+    {
+      "subject": "像素编号",
+      "evidence": ["A-UI-01", "A-JSON-02", "A-UI-04", "A-JSON-03", "B-UI-05", "B-JSON-05"],
+      "rule": "当前样本以白名单匹配的详情可见编号 P1 核对像素。详情响应的 asset.id 是不同的 OBJ1。按 P1 搜索的命中对象还需结合资产关系与名称核对；B 端空结果不足以判定授权状态。"
+    },
+    {
+      "subject": "广告账户编号",
+      "evidence": ["B-UI-03", "B-UI-04", "B-JSON-04", "B-UI-06", "B-JSON-06"],
+      "rule": "搜索和核对可见广告账户编号使用与详情相等的 legacy_account_id 或 business_object_ui_id。C1 的绑定资产读取实际使用资产对象编号 C1_OBJ；仅在匹配的 C1 详情上下文内关联这两种编号。"
+    },
+    {
+      "subject": "分页",
+      "evidence": ["B-JSON-02", "B-JSON-04", "B-JSON-05", "B-JSON-06"],
+      "rule": "有 page_info 的列表，以 has_next_page === true 为唯一续页信号；false 表示当前查询末页，即使 end_cursor 非空。标记缺失，或已出现续页信号但游标不可用、不前进时，完整性待核验。",
+      "scope": "样本覆盖 has_next_page 为 false 且 end_cursor 非空或为 null。真实第二页、游标前进及未筛选清单的完整性仍待核验。"
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+## Agent skills
+
+### Issue tracker
+
+在 `.scratch/` 中创建或查找需求、任务时，遵循[本地任务追踪约定](docs/agents/issue-tracker.md)。
+
+### Triage labels
+
+给任务分诊或更新分诊标签时，使用[分诊标签表](docs/agents/triage-labels.md)。
+
+### Domain docs
+
+本项目共用根目录的 `GLOSSARY.md` 和 `docs/adr/` 下的架构决策记录（ADR）。分析代码或提出设计变更前，先阅读术语表和与任务相关的 ADR。编写规格、任务或测试时沿用已定义的术语。提案与已有决策冲突时，引用对应的 ADR 并说明原因。具体规则见[领域文档约定](docs/agents/domain.md)。

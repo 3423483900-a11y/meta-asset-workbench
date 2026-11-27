@@ -1,0 +1,43 @@
+{
+  "unverified_write_contract": [
+    {
+      "operation": "像素分享",
+      "endpoint": null,
+      "method": null,
+      "fb_api_req_friendly_name": null,
+      "doc_id": null,
+      "variables": null,
+      "success_response_path": null,
+      "postcondition_response_path": null,
+      "error_mapping": null,
+      "observed_version": null,
+      "positive_evidence_id": null
+    },
+    {
+      "operation": "接受共享协议",
+      "endpoint": null,
+      "method": null,
+      "fb_api_req_friendly_name": null,
+      "doc_id": null,
+      "variables": null,
+      "success_response_path": null,
+      "postcondition_response_path": null,
+      "error_mapping": null,
+      "observed_version": null,
+      "positive_evidence_id": null
+    },
+    {
+      "operation": "广告账户分配",
+      "endpoint": null,
+      "method": null,
+      "fb_api_req_friendly_name": null,
+      "doc_id": null,
+      "variables": null,
+      "success_response_path": null,
+      "postcondition_response_path": null,
+      "error_mapping": null,
+      "observed_version": null,
+      "positive_evidence_id": null
+    }
+  ]
+}
