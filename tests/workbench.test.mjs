@@ -1,0 +1,66 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { createEnvironment } from '../extension/environment.mjs';
+import { WorkbenchSession } from '../extension/session.mjs';
+
+const readJSON = async (path) => JSON.parse(await readFile(new URL('../extension/' + path, import.meta.url)));
+const environment = await createEnvironment({ readJSON, features: [] });
+const makeSession = () => new WorkbenchSession(environment.adapterFor);
+
+test('从 A 切到 B 后显示各自核实的账号和 BM，授权缺失、失效和 BM 无法核实时停止业务操作', async () => {
+  const session = makeSession();
+  const choose = (role, scenario) => session.verify({mode:'fixture', role, scenario});
+  assert.equal((await choose('A', 'verified')).context.bmId, '20001');
+  const b = await choose('B', 'verified');
+  assert.equal(b.context.accountId, '10002');
+  assert.equal(b.context.bmId, '20002');
+  for (const [scenario, code] of [['missing','AUTH_MISSING'], ['expired','AUTH_EXPIRED'], ['unknown-bm','BM_UNVERIFIED']]) {
+    const failed = await choose('B', scenario);
+    assert.equal(failed.code, code);
+    assert.equal(session.context, null);
+    assert.equal((await session.adapter.execute('probe', {}, b.context)).code, 'IDENTITY_UNVERIFIED');
+  }
+  assert.equal((await session.verify({mode:'live', role:'A'})).code, 'CONTRACT_UNCONFIGURED');
+  assert.equal(session.context, null);
+});
+
+
+test('身份切换后，迟到的旧核验与先前的业务入口都不能恢复旧身份或继续发送', async () => {
+  let finishA;
+  let sends = 0;
+  const session = new WorkbenchSession(() => ({
+    availability: () => ({ok:true}),
+    execute: async (op, input) => {
+      if (op !== 'verifyIdentity') { sends++; return {ok:true, data:[]}; }
+      if (input.scenario === 'slow') await new Promise(resolve => { finishA = resolve; });
+      return {ok:true, data:{role:input.role, bmId:input.role === 'A'?'20001':'20002', accountId:'10001'}};
+    }
+  }));
+  await session.verify({mode:'fixture', role:'A'});
+  const old = session.adapter;
+  const slow = session.verify({mode:'fixture', role:'A', scenario:'slow'});
+  await session.verify({mode:'fixture', role:'B'});
+  finishA();
+  await slow;
+  assert.equal(session.context.role, 'B');
+  assert.equal((await old.execute('write', {}, session.context)).code, 'IDENTITY_UNVERIFIED');
+  assert.equal(sends, 0);
+});
+
+test('同一业务入口在测试配置读出空清单、拒绝和未知回执，真实模式不采用测试配置', async () => {
+  const feature = {
+    contracts: { version:1, fixture:{ reads:{list:{}}, writes:{share:{}} } },
+    fixtureHandlers: {
+      list: () => [],
+      share: ({scenario}) => scenario === 'reject' ? {ok:false,code:'DENIED',message:'测试拒绝'}
+                                                  : {ok:false,code:'RESULT_UNKNOWN',message:'结果待核验'}
+    }
+  };
+  const shared = await createEnvironment({readJSON, features:[feature]});
+  const fixture = shared.adapterFor('fixture');
+  assert.deepEqual(await fixture.execute('list', {}, {}), {ok:true,data:[]});
+  assert.equal((await fixture.execute('share', {scenario:'reject'}, {})).code, 'DENIED');
+  assert.equal((await fixture.execute('share', {scenario:'unknown'}, {})).code, 'RESULT_UNKNOWN');
+  assert.equal((await shared.adapterFor('live').execute('share', {}, {})).code, 'CONTRACT_UNCONFIGURED');
+});

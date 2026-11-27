@@ -1,0 +1,47 @@
+import { failure } from './contract-adapter.mjs';
+
+// An authorization provider supplies a scoped bearer. The extension never reads Meta tabs.
+export function createGraphTransport({ authorize = async () => null, fetchImpl = globalThis.fetch } = {}) {
+  return async ({ contract, context, operation, input }) => {
+    const path = [];
+    for (const part of contract.path) {
+      const match = /^\{(\w+)\}$/.exec(part);
+      if (!match) {
+        path.push(part);
+        continue;
+      }
+      const id = context?.[match[1]] ?? input[match[1]];
+      if (typeof id !== 'string' || !/^\d+$/.test(id)) return failure('INVALID_INPUT', '业务编号无效');
+      path.push(id);
+    }
+    const url = new URL([contract.apiVersion, ...path].join('/'), 'https://graph.facebook.com/');
+    const params = new URLSearchParams();
+    for (const key of contract.params) {
+      const value = context?.[key] ?? input[key];
+      if (value !== undefined && value !== null) {
+        params.set(key, typeof value === 'object' ? JSON.stringify(value) : String(value));
+      }
+    }
+    const token = await authorize(context, operation);
+    if (typeof token !== 'string' || !token.trim()) return failure('AUTH_MISSING', '缺少当前身份的授权');
+    const init = {
+      method: contract.method, headers: { Authorization: 'Bearer ' + token },
+      credentials: 'omit', redirect: 'error', cache: 'no-store'
+    };
+    if (init.method === 'GET') url.search = params.toString();
+    else init.body = params;
+    const response = await fetchImpl(url, init);
+    const body = await response.json();
+    if (!response.ok || body?.error || body?.errors) {
+      const error = body?.error;
+      const mappings = contract.errors ?? {};
+      const subkey = String(error?.code) + '.' + String(error?.error_subcode);
+      const mapping = mappings[subkey] ?? mappings[error?.code];
+      if (mapping?.code && mapping.message) return failure(mapping.code, mapping.message);
+      throw new Error('Unclassified platform response');
+    }
+    const data = contract.responsePath.reduce((value, key) => value?.[key], body);
+    if (data === undefined || data === null) throw new Error('Missing configured response');
+    return { ok: true, data };
+  };
+}
