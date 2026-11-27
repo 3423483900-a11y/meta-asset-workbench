@@ -26,6 +26,8 @@ Windows 上的 Chrome 157.0.8103.80 加载扩展 1.0.0 后，通过了以下检�
 
 ### 扩展业务流程
 
+06 的独立演练运行 `node qa/chrome-queue.mjs`。Chrome 157 在同一测试配置打开两个本地宿主，第二个宿主只读。关闭重开、切换账号、放弃未执行项以及「目标 BM 查无 → 修正 ID → 核对剩余项 → 确认」均在浏览器中通过。进度来自持久化队列；模拟提交与回查结果可在样本宿主中选择。
+
 `chrome-driver.mjs` 导出 `withWorkbench(directory, test)` 和 `waitFor(description, read, timeout)`。前者启动浏览器并将 `open` 传给测试。调用 `await open()` 会激活空白页、触发图标并返回工作台，可通过 `page.evaluate(expression)` 读取界面或操作已显示的控件。用 `page.refocus()` 检查切换标签后能否返回，用 `page.close()` 和 `open()` 检查批次恢复。重新打开前后的 `page.id` 可用于区分标签。
 
 07 使用测试身份 A，08 和 09 使用测试身份 B。先在概览切换身份，等页面显示对应账号与 BM，再从侧栏进入业务入口。业务脚本应通过工作台勾选、筛选、确认或取消，读取呈现给操作员的进度。等待串行批次时，可为 `waitFor` 传入容纳多次 2–5 秒间隔的超时。

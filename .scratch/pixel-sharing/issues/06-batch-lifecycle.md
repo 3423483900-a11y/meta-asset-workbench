@@ -1,4 +1,5 @@
 Status: ready-for-agent
+Resolution: completed
 Type: task
 Blocked by: 无
 
@@ -28,3 +29,5 @@ Blocked by: 无
 依据见[规格](../spec.md)、[术语表](../../../GLOSSARY.md)、[已有脱敏时序样本](../prototype-timing.mjs)及[ADR-0003](../../../docs/adr/0003-serial-queue.md)。
 
 ## Comments
+
+2026-11-27 已完成。规范与需求双审修复重复标签的执行权、平台等待期间的回查、回查受限时的已发项证据，以及分享目标修正演练。34 项累计测试通过；Chrome 157 双宿主与目标修正二次确认通过，零业务网络请求。

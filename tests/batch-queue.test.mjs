@@ -244,3 +244,133 @@ test('navigating away and back reuses the session queue and releases only view s
   assert.throws(() => h.queue.start(pairs.slice(2)));
   assert.equal(h.batch().id,id);
 });
+
+test('an abrupt browser exit during submission leaves an unknown record; no write precedes durable storage', async () => {
+  let restart;
+  const h = host({submit() {
+    // A fresh browser process gets the disk state at the instant transport was first invoked.
+    const disk = new LocalRecords();
+    for (const [key,value] of h.options.storage.values) disk.setItem(key,value);
+    restart = host({storage:disk,clock:h.clock});
+    return new Promise(() => {});
+  }});
+  const id = h.queue.start(pairs.slice(0,2));
+  assert.equal(restart.batch().status,'paused');
+  assert.deepEqual(restart.batch().items.map(x => x.status),['unknown','queued']);
+  assert.equal(restart.calls.length,0);
+  await restart.queue.resume(id);
+  await restart.clock.advance(2000);
+  assert.deepEqual(restart.checks,[['11','81']]);
+  assert.deepEqual(restart.calls.map(x => x.slice(0,2)),[['12','81']]);
+  assert.equal(restart.batch().items[0].sentAt,1000);
+});
+
+test('confirmed pairs retain preflight skips and reject duplicate pairs or a mixed-target share before sending', async () => {
+  const h = host({kind:'share'});
+  assert.throws(() => h.queue.start([pairs[0],pairs[0]]));
+  assert.throws(() => h.queue.start([pairs[0],{pixelId:'12',targetId:'82'}]));
+  assert.throws(() => h.queue.start([{pixelId:'',targetId:'81'}]));
+  assert.throws(() => host({context:{mode:'fixture',accountId:null,bmId:'2'}}));
+  assert.equal(h.calls.length,0);
+  h.queue.start([{...pairs[0],status:'skipped',reason:'已具备权限'},pairs[1]]);
+  assert.deepEqual(h.calls.map(x => x[0]),['12']);
+  assert.equal(h.batch().items[0].reason,'已具备权限');
+  assert.equal(h.batch().items[0].status,'skipped');
+  assert.equal(h.batch().items[0].sentAt,undefined);
+});
+
+test('platform waiting also suspends manual rechecks while leaving progress visible', async () => {
+  const h = host();
+  const id = h.queue.start(pairs.slice(0,2));
+  h.replies.shift()({kind:'global-error',reason:'请稍后重试',retryAt:16000});
+  await settle();
+  await h.queue.check(id);
+  assert.deepEqual(h.checks,[]);
+  await h.clock.advance(15000);
+  await h.queue.check(id);
+  assert.deepEqual(h.checks,[['11','81']]);
+  assert.equal(h.batch().status,'paused');
+  assert.equal(h.calls.length,1);
+});
+
+test('a duplicate workbench cannot recover, check or submit until the active workbench releases ownership', async () => {
+  const h = host();
+  const id = h.queue.start(pairs.slice(0,3));
+  const second = host({storage:h.options.storage,clock:h.clock});
+  assert.equal(second.queue.snapshot().busy,true);
+  assert.equal(second.batch().items[0].status,'in-flight');
+  assert.throws(() => second.queue.start(pairs.slice(0,2)));
+  second.queue.resume(id);
+  second.queue.abandon(id);
+  await second.queue.check(id);
+  h.replies.shift()(success);
+  await settle();
+  await h.clock.advance(2000);
+  assert.deepEqual(h.calls.map(x => x[0]), ['11','12']);
+  assert.deepEqual(second.checks,[]);
+  h.queue.close();
+  await second.queue.ready;
+  assert.equal(second.batch().status,'paused');
+  assert.deepEqual(second.batch().items.map(x => x.status),['success','unknown','queued']);
+  await second.queue.resume(id);
+  await h.clock.advance(2000);
+  assert.deepEqual(second.checks,[['12','81']]);
+  assert.deepEqual(second.calls.map(x => x[0]),['13']);
+  second.queue.close();
+});
+
+test('a failed read cannot settle an ambiguous write; account and BM errors still affect pending work in scope', async () => {
+  for (const error of ['account-error','target-missing','item-error']) {
+    const h = host({kind:error === 'target-missing' ? 'share':'assign', check() {
+      return {kind:error,reason:'平台在回查时报告错误'};
+    }});
+    const id = h.queue.start(pairs.slice(0,2));
+    h.replies.shift()({kind:'unknown',reason:'缺少回执'});
+    await settle();
+    h.queue.pause(id);
+    await h.queue.check(id);
+    assert.equal(h.batch().items[0].status,'unknown');
+    assert.match(h.batch().items[0].reason,/回查/);
+    assert.equal(h.batch().items[1].status,error === 'account-error' ? 'skipped' : 'queued');
+    if (error === 'target-missing') assert.equal(h.batch().status,'target-missing');
+    assert.equal(h.calls.length,1);
+  }
+});
+
+test('when a previous reply arrives during a resume check, later work waits for that check to finish', async () => {
+  let finishCheck;
+  const h = host({check:() => new Promise(resolve => { finishCheck = resolve; })});
+  const id = h.queue.start(pairs.slice(0,3));
+  h.replies.shift()({kind:'unknown',reason:'缺少回执'});
+  await settle();
+  await h.clock.advance(2000);
+  h.queue.pause(id);
+  h.queue.resume(id);
+  h.replies.shift()(success);
+  await settle();
+  await h.clock.advance(2000);
+  assert.deepEqual(h.calls.map(x => x[0]),['11','12']);
+  finishCheck(success);
+  await settle();
+  assert.deepEqual(h.calls.map(x => x[0]),['11','12','13']);
+});
+
+test('the browser Web Locks API releases a cancelled waiting tab and transfers ownership to the next one', async () => {
+  const h = host({locks:navigator.locks});
+  await h.queue.ready;
+  const id = h.queue.start(pairs.slice(0,2));
+  const sibling = () => host({storage:h.options.storage,clock:h.clock,locks:navigator.locks});
+  const cancelled = sibling();
+  cancelled.queue.close();
+  assert.equal(await cancelled.queue.ready,false);
+  const waiting = sibling();
+  assert.equal(waiting.queue.snapshot().busy,true);
+  assert.throws(() => waiting.queue.start(pairs));
+  h.queue.close();
+  assert.equal(await waiting.queue.ready,true);
+  assert.deepEqual(waiting.batch().items.map(row => row.status),['unknown','queued']);
+  await waiting.queue.resume(id);
+  await h.clock.advance(2000);
+  assert.deepEqual(waiting.calls.map(x => x[0]),['12']);
+  waiting.queue.close();
+});

@@ -9,8 +9,9 @@ const time = stamp => new Date(stamp).toLocaleString('zh-CN',{hour12:false});
 export function renderBatchProgress(root, queue, {signal,onCorrectTarget,batchId}={}) {
   const paint = () => {
     if (signal?.aborted) return;
-    const {batches,hasOtherPaused} = queue.snapshot();
+    const {batches,hasOtherPaused,busy} = queue.snapshot();
     const view = document.createDocumentFragment();
+    if (busy) view.append(el('p',{class:'progress-note',role:'status'},'同一批次正在另一工作台打开，当前只可查看进度。'));
     if (hasOtherPaused) view.append(el('p',{class:'progress-note'},'另一个账号或 BM 有暂停的批次。当前身份可新建批次。'));
     const visible = batches.filter(batch => !batchId || batch.id === batchId).reverse();
     if (!visible.length) view.append(el('p',{},'当前身份暂无批次。'));
@@ -24,6 +25,7 @@ export function renderBatchProgress(root, queue, {signal,onCorrectTarget,batchId
       if (onCorrectTarget && batch.status==='target-missing') controls.append(button('修正目标 BM',()=>onCorrectTarget(batch)));
       if (['paused','target-missing'].includes(batch.status) && unstarted) controls.append(button('放弃未执行项',()=>queue.abandon(batch.id)));
       if (unresolved) controls.append(button('回查结果',()=>queue.check(batch.id)));
+      if (busy) controls.querySelectorAll('button').forEach(control=>{control.disabled=true});
       const rows=batch.items.map(row=>el('tr',{},
         el('td',{},row.pixelId),el('td',{},row.targetId),
         el('td',{},el('strong',{},itemLabels[row.status]??row.status),row.reason?el('div',{},row.reason):null,
