@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "description": "本地分配测试契约。账户可操作状态及关联范围分别读取，分配回执按业务编号核对。",
+  "fixture": {
+    "reads": { "readAssignmentAccount": {}, "readAssignmentRelation": {} },
+    "writes": { "assignPixel": {} }
+  }
+}

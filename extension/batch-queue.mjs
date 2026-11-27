@@ -155,8 +155,14 @@ export function openBatchQueue({context, kind, submit, check, beforeSubmit, stor
     item.status = 'in-flight';
     item.sentAt = clock.now();
     save(batch); // Persist the dispatch before the transport can observe it.
-    const result = await invoke(submit, item);
+    let result = await invoke(submit, item);
     if (closed) return;
+    if (result.kind === 'receipt' && result.receiptId) {
+      item.receiptId = result.receiptId;
+      save(batch);
+      result = await invoke(check, item);
+      if (closed) return;
+    }
     applyResult(batch, item, result);
     batch.nextAt = nextAt = clock.now() + Math.round(2000 + random() * 3000);
     save(batch);

@@ -49,7 +49,8 @@ export async function createEnvironment({
         }
         return result;
       }
-      return fixture.identities[role];
+      const identity=fixture.identities[role];
+      return scenario==='history' && role==='B' ? {...identity,sampleScenario:'history'} : identity;
     }
   };
   for (const feature of features) {

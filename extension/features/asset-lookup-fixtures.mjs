@@ -4,7 +4,8 @@ export const samplePixels = [
   asset('30001','商城结账'),asset('30002','新品转化'),asset('30003','会员注册'),
   asset('30004','目录浏览'),asset('30005','线索收集'),asset('30006','活动页访问'),asset('30007','预约登记')
 ];
-export const sampleAccounts = [asset('40001','品牌投放'),asset('40002','电商推广'),asset('40003','停用测试账户')];
+export const sampleAccounts = [asset('40001','品牌投放'),asset('40002','电商推广'),
+  asset('40003','停用测试账户'),asset('40004','受限合作账户')];
 export const sampleAgreements = [
   {agreementId:'50001',sourceBmId:'20001',sourceBmName:'星河工作室',pixelIds:['30001','30002']},
   {agreementId:'50002',sourceBmId:'20001',sourceBmName:'星河工作室',pixelIds:['30004']}
@@ -70,7 +71,7 @@ export const fixtureHandlers = {
   },
   listPendingAgreements(input,context) {
     if (fixtureRole(context)!=='B') return denied();
-    return page(fixtureAgreements(),input,row=>(!input.agreementId||row.agreementId===input.agreementId)
+    return page(context.sampleScenario==='history'?[]:fixtureAgreements(),input,row=>(!input.agreementId||row.agreementId===input.agreementId)
       && (!input.sourceBmId||row.sourceBmId===input.sourceBmId) && (!input.pixelId||row.pixelIds.includes(input.pixelId)));
   },
   listAgreementAssets(input,context) {
