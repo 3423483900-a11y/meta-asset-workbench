@@ -426,6 +426,20 @@ test('同一业务项仍在原批次中时再次核对会跳过，不能重复�
   assert.deepEqual(h.writes().map(i=>i.pixelId),['31','32']);
 });
 
+test('重开缺少权限及协议回查契约时保持余项未提交',async t=>{
+  const first=await host(t);
+  await first.select('31','32');
+  const id=first.model.confirm(await first.model.review('81'));
+  await settle(); first.session.abort();
+  const next=await host(t,{},{storage:first.storage,clock:first.clock,contracts:{
+    reads:{version:1,operations:{listPixels:{},checkShareTarget:{}}}
+  }});
+  assert.equal(next.model.availability().ok,false);
+  await next.model.queue.resume(id);await first.clock.advance(5000);
+  assert.equal(next.batch().items[1].status,'queued');
+  assert.deepEqual(next.writes(),[]);
+});
+
 test('像素列表触发限流时继续按钮遵守平台等待时间',async t=>{
   let limited=false;
   const h=await host(t,{listPixels:()=>limited?{...error('RATE_LIMITED','请等待'),retryAt:90000}:

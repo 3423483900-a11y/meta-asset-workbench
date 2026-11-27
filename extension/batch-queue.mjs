@@ -160,7 +160,9 @@ export function openBatchQueue({context, kind, submit, check, beforeSubmit, stor
     if (result.kind === 'receipt' && result.receiptId) {
       item.receiptId = result.receiptId;
       save(batch);
-      result = await invoke(check, item);
+      result = batch.platformPaused || waitingForPlatform()
+        ? {kind:'unknown',reason:'已收到回执，平台暂停后需回查'}
+        : await invoke(check, item);
       if (closed) return;
     }
     applyResult(batch, item, result);
@@ -184,11 +186,10 @@ export function openBatchQueue({context, kind, submit, check, beforeSubmit, stor
         break;
       case 'account-error':
         if (kind === 'assign') {
-          for (const row of batch.items) {
-            if (row.status === 'queued' && row.targetId === item.targetId) {
-              row.status = 'skipped';
-              row.reason = reason;
-            }
+          for (const pending of batches.values()) {
+            const remaining=pending.items.filter(row=>row.status==='queued' && row.targetId===item.targetId);
+            for (const row of remaining) { row.status='skipped'; row.reason=reason; }
+            if (remaining.length && pending!==batch) save(pending);
           }
         }
         item.status = failureStatus;
@@ -223,6 +224,7 @@ export function openBatchQueue({context, kind, submit, check, beforeSubmit, stor
     if (recordWait(reason, retryAt)) storage.setItem(waitKey, JSON.stringify(platformWait));
     for (const batch of batches.values()) {
       if (batch !== currentBatch && !['running', 'paused'].includes(batch.status)) continue;
+      batch.platformPaused = true;
       if (!['source-restricted', 'target-missing'].includes(batch.status)) {
         batch.status = 'paused';
         batch.reason = waitingForPlatform() ? platformWait.reason : reason || '平台要求暂停批次';
@@ -366,6 +368,7 @@ export function openBatchQueue({context, kind, submit, check, beforeSubmit, stor
       const batch = batches.get(id);
       if (!owned || closed || batch?.status !== 'paused' || waitingForPlatform()) return;
       batch.status = 'running';
+      delete batch.platformPaused;
       batch.reason = '';
       batch.retryAt = 0;
       save(batch);

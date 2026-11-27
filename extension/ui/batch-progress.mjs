@@ -19,13 +19,15 @@ export function renderBatchProgress(root, queue, {signal,onCorrectTarget,batchId
     for (const batch of visible) {
       const unstarted=batch.items.some(row=>row.status==='queued');
       const unresolved=batch.items.some(row=>row.status==='unknown');
+      const unverifiedRelations=batch.kind==='assign' && batch.items.some(row=>row.status==='skipped' && row.recheck);
       const count=batch.items.filter(row=>!['queued','in-flight','unknown'].includes(row.status)).length;
       const controls=el('div',{class:'flow-toolbar'});
       if (batch.status==='running') controls.append(button('暂停',()=>queue.pause(batch.id)));
       if (batch.status==='paused') controls.append(button('继续',()=>queue.resume(batch.id)));
       if (onCorrectTarget && batch.status==='target-missing' && unstarted) controls.append(button('修正目标 BM',()=>onCorrectTarget(batch)));
       if (['paused','target-missing','source-restricted'].includes(batch.status) && unstarted) controls.append(button('放弃未执行项',()=>queue.abandon(batch.id)));
-      if (unresolved) controls.append(button('回查结果',()=>queue.check(batch.id)));
+      if (unverifiedRelations) controls.append(button('回查结果',()=>queue.refresh(batch.id)));
+      else if (unresolved) controls.append(button('回查结果',()=>queue.check(batch.id)));
       if (busy) controls.querySelectorAll('button').forEach(control=>{control.disabled=true});
       const rows=batch.items.map(row=>el('tr',{},
         el('td',{},row.pixelId),el('td',{},row.targetId),

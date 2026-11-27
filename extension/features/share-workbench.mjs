@@ -1,4 +1,5 @@
 import { openBatchQueue } from '../batch-queue.mjs';
+import {requiredContracts} from '../contract-adapter.mjs';
 import { readAssetList } from './asset-list.mjs';
 
 const businessId = value => typeof value === 'string' && /^\d+$/.test(value);
@@ -30,7 +31,7 @@ function classify(data,input) {
 export function openShareWorkbench({adapter,context,sessionSignal,...options}) {
   if (context?.role !== 'A') throw new Error('请先核实分享方身份');
   const inputFor = row => ({sourceBmId:context.bmId,targetBmId:row.targetId,pixelId:row.pixelId});
-  const availability = () => adapter.availability('sharePixel');
+  const availability = () => requiredContracts(adapter,['sharePixel','readShareEvidence','listPixels']);
   function transportError(response) {
     const kind = globalErrors.has(response.code) ? 'global-error' :
       ({TARGET_BM_NOT_FOUND:'target-missing',SOURCE_RESTRICTED:'source-restricted',ITEM_FAILED:'item-error'})[response.code] ?? 'unknown';

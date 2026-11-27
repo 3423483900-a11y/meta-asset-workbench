@@ -34,6 +34,35 @@ class Clock {
 }
 
 const pairs = ['11', '12', '13', '14'].map(pixelId => ({ pixelId, targetId: '81' }));
+test('confirmed account failure skips that account in previously queued sibling batches only',async()=>{
+  const h=host();
+  h.queue.start([pairs[0]]);
+  const second=h.queue.start([pairs[1],{...pairs[2],targetId:'82'}]);
+  h.replies.shift()({kind:'account-error',reason:'账户已停用'});
+  await settle(); await h.clock.advance(5000);
+  const next=h.queue.snapshot().batches.find(b=>b.id===second);
+  assert.equal(next.items[0].status,'skipped');
+  assert.match(next.items[0].reason,/账户已停用/);
+  assert.deepEqual(h.calls.map(call=>call.slice(0,2)),[['11','81'],['13','82']]);
+});
+test('a receipt arriving after a platform stop is saved without another relation read',async()=>{
+  for(const deadline of [90000,undefined]){
+    const h=host();
+    const id=h.queue.start(pairs.slice(0,2));
+    h.replies.shift()({kind:'unknown'});
+    await settle();await h.clock.advance(2000);
+    h.queue.pauseForPlatform('平台要求暂停',deadline);
+    h.replies.shift()({kind:'receipt',receiptId:'late'});
+    await settle();
+    assert.equal(h.batch().status,'paused');
+    assert.equal(h.batch().items[1].receiptId,'late');
+    assert.equal(h.batch().items[1].status,'unknown');
+    assert.deepEqual(h.checks,[]);
+    if(deadline) await h.clock.advance(90000);
+    await h.queue.resume(id);
+    assert.deepEqual(h.checks,[['11','81'],['12','81']]);
+  }
+});
 test('queue ownership works with the Promise constructor available in the minimum Chrome version', async t => {
   t.mock.method(Promise, 'withResolvers', () => { throw new Error('not available'); });
   const instance = host();

@@ -226,6 +226,15 @@ test('其他工作台已核实接受后，迟到的拒绝回执单独保留，�
   }
 });
 
+test('缺少逐像素权限契约时保持协议清单可读并禁用接受',async()=>{
+  const f=setup(); delete f.adapter.reads.operations.readReceiverPermissions;
+  const review=await f.review();
+  assert.equal(review.assets.length,2);
+  assert.equal(review.eligible,false);
+  assert.equal(f.model.arm(review),false);
+  assert.deepEqual(f.writes(),[]);
+});
+
 test('同一协议在两个已打开的工作台同时确认，已发占位仅允许一次发送',async () => {
   const f=setup(); const other=f.open();
   const a=await f.review(), b=await other.inspect(agreement);

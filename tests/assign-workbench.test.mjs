@@ -260,3 +260,148 @@ test('回执已收到而独立回查未返回时关闭工作台，保存回执�
   assert.deepEqual(resumed.batch().items.map(r=>r.status),['success','success']);
   delayed.resolve(ok({}));
 });
+
+test('候选在确认前重查权限和可操作状态；详情对象编号、可见范围的空列表不能用于分配',async t => {
+  const h = await host(t);
+  await h.select('31','32');
+  let relation = h.handlers.readAssignmentRelation;
+  for (const patch of [{targetBmId:'20009'},{pixelId:'777'},{adAccountId:'888'},{scope:'visible'},{linked:null}]) {
+    h.handlers.readAssignmentRelation = i => ok({...i,scope:'pair',linked:false,...patch});
+    const r = await h.model.review(['42']);
+    assert.equal(r.canConfirm,false);
+    assert.match(r.rows[0].reason,/待核验/);
+  }
+  h.handlers.readAssignmentRelation = relation;
+  h.handlers.readReceiverPermissions = i => ok({...i,permissions:{advertise:true,analyzeEvents:i.pixelId==='31'}});
+  h.handlers.readAssignmentAccount = i => ok({...i,operable:i.adAccountId==='42',reason:'账户停用'});
+  const review = await h.model.review(['41','42']);
+  assert.deepEqual(review.rows.map(r=>r.status),['skipped','queued','skipped','skipped']);
+  assert.deepEqual(h.sends(),[]);
+});
+
+test('写回执或后续关系的任一业务编号不匹配，保留已发不明；人工回查只读取原分配项',async t => {
+  for (const operation of ['assignPixel','readAssignmentRelation']) {
+    for (const patch of [{targetBmId:'20009'},{pixelId:'777'},{adAccountId:'888'}]) {
+      const h = await host(t);
+      await h.select('31');
+      const review = await h.model.review(['42']);
+      h.handlers[operation] = i=>ok({...i,scope:'pair',linked:true,receiptId:'r',...patch});
+      h.model.confirm(review);
+      await settle();
+      assert.equal(h.batch().items[0].status,'unknown');
+      h.handlers.readAssignmentRelation = i=>ok({...i,scope:'pair',linked:true});
+      await h.model.queue.check(h.batch().id);
+      assert.equal(h.batch().items[0].status,'success');
+      assert.deepEqual(h.calls.at(-1).input,{targetBmId:'20002',pixelId:'31',adAccountId:'42'});
+      assert.equal(h.sends().length,1);
+    }
+  }
+});
+
+test('契约版本在恢复时不匹配，剩余组合保持未发，放弃保留先前已发不明',async t => {
+  const h = await host(t);
+  await h.select('31','32');
+  h.handlers.assignPixel = ()=>fail('RESULT_UNKNOWN','分配结果待核验');
+  const id = h.model.confirm(await h.model.review(['42']));
+  await settle();
+  h.life.abort();
+  const resumed = await host(t,{storage:h.storage,clock:h.clock,
+    contracts:{writes:{version:2,operations:{assignPixel:{}}}}});
+  await resumed.model.queue.resume(id);
+  await h.clock.advance(10000);
+  assert.equal(resumed.batch().status,'paused');
+  assert.deepEqual(resumed.batch().items.map(r=>r.status),['unknown','queued']);
+  resumed.model.queue.abandon(id);
+  assert.deepEqual(resumed.batch().items.map(r=>r.status),['unknown','abandoned']);
+  assert.equal(resumed.batch().items[1].sentAt,undefined);
+  assert.deepEqual(resumed.sends(),[]);
+});
+
+test('确认及继续分配时逐项核实权限、账户、关联与写契约，缺失或版本变化停止发送',async t => {
+  for (const operation of ['listPixels','listAdAccounts','readReceiverPermissions','readAssignmentAccount','readAssignmentRelation']) {
+    const h = await host(t);
+    await h.select('31','32');
+    const result = await h.model.review(['42']);
+    delete h.adapter.reads.operations[operation];
+    assert.equal(h.model.availability().ok,false,operation);
+    assert.throws(()=>h.model.confirm(result));
+    assert.deepEqual(h.sends(),[]);
+  }
+  const h = await host(t);
+  await h.select('31','32');
+  const id = h.model.confirm(await h.model.review(['42']));
+  await settle();
+  h.life.abort();
+  const restored = await host(t,{storage:h.storage,clock:h.clock});
+  restored.adapter.reads.version = 2;
+  await restored.model.queue.resume(id);
+  await h.clock.advance(5000);
+  assert.deepEqual(restored.sends(),[]);
+  assert.deepEqual(restored.batch().items.map(row=>row.status),['success','queued']);
+  assert.equal(restored.batch().items[1].sentAt,undefined);
+  assert.match(restored.batch().reason,/版本/);
+});
+
+test('写前关系不明的未发送组合只在手动刷新时重读，确认已关联或明确可重新核对后均不盲发',async t => {
+  const h = await host(t);
+  const regular = h.handlers.readAssignmentRelation;
+  let early = true;
+  h.handlers.readAssignmentRelation = i => early && i.adAccountId==='41' ? ok({...i,scope:'visible'}) : regular(i);
+  await h.select('31','32');
+  const result = await h.model.review(['41','42']);
+  assert.equal(result.sendCount,2);
+  const id = h.model.confirm(result);
+  await settle(); await h.clock.advance(6000);
+  assert.deepEqual(h.sends(),['31.42','32.42']);
+  early = false;
+  const before = h.calls.length;
+  await h.model.queue.refresh(id);
+  assert.deepEqual(h.calls.slice(before).map(c=>[c.operation,c.input.pixelId,c.input.adAccountId]),[
+    ['readAssignmentRelation','31','41'],['readAssignmentRelation','32','41']]);
+  const [first,second] = h.batch().items.filter(item=>item.targetId==='41');
+  assert.deepEqual([first.status,second.status],['skipped','skipped']);
+  assert.equal(first.sentAt,undefined); assert.equal(second.sentAt,undefined);
+  assert.equal(first.reason,'已关联'); assert.match(second.reason,/尚未关联.*重新核对/);
+  assert.deepEqual(h.sends(),['31.42','32.42']);
+});
+
+test('像素权限读取的错误没有指定广告账户，仅该像素待核验，其他像素的目标账户继续参与',async t => {
+  const h = await host(t);
+  await h.select('31','32');
+  h.handlers.readReceiverPermissions = i => i.pixelId==='31' ? fail('ACCOUNT_FORBIDDEN','无法核实权限') :
+    ok({...i,permissions:{advertise:true,analyzeEvents:true}});
+  const result = await h.model.review(['41','42']);
+  assert.deepEqual(result.rows.map(r=>r.status),['skipped','skipped','queued','queued']);
+  assert.ok(result.rows.slice(0,2).every(r=>r.reason.includes('权限')));
+  h.model.confirm(result);
+  await settle(); await h.clock.advance(6000);
+  assert.deepEqual(h.sends(),['32.41','32.42']);
+});
+
+test('提交返回限流时，另一项正在读取的分页或核对完成当前响应后，停止续页、权限与关联读取',async t => {
+  for (const entry of ['pages','permissions','accounts','relations']) {
+    const h = await host(t);
+    await h.select('31','32');
+    const limited = Promise.withResolvers();
+    h.handlers.assignPixel = ()=>limited.promise;
+    h.model.confirm(await h.model.review(['42']));
+    const reading = Promise.withResolvers(), release = Promise.withResolvers();
+    const operation = {pages:'listPixels',permissions:'readReceiverPermissions',accounts:'readAssignmentAccount',
+      relations:'readAssignmentRelation'}[entry];
+    const original = h.handlers[operation];
+    h.handlers[operation] = async i => {
+      if (entry==='pages' && i.cursor) return page(['32']);
+      reading.resolve();
+      await release.promise;
+      return entry==='pages' ? ok({items:[],page_info:{has_next_page:true,end_cursor:'page-2'}}) : original(i);
+    };
+    const activity = entry==='pages' || entry==='permissions' ? h.model.loadPixels() : h.model.review(['41','42']);
+    await reading.promise;
+    const calls = h.calls.length;
+    limited.resolve({...fail('RATE_LIMITED','平台要求暂停'),retryAt:90000});
+    await settle();
+    release.resolve(); await activity;
+    assert.deepEqual(h.calls.slice(calls),[],entry);
+    assert.equal(h.batch().status,'paused');
+  }
+});

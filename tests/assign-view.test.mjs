@@ -212,3 +212,25 @@ test('缺少真实写契约时可用读取仍能核对到具体分配项，发�
   confirm.dispatchEvent(new Event('click'));
   assert.equal(app.writes().length,0);
 });
+
+test('未发送的分配项写前关系待核验，进度抽屉能手动回查，关联明确后不补发',async t=>{
+  const app=await openPage(t);
+  const regular=app.handlers.readAssignmentRelation;
+  let ready=false;
+  app.handlers.readAssignmentRelation=i=>!ready && i.adAccountId==='40001' ?
+    {...i,scope:'visible'} : regular(i);
+  await selectAccounts(app,['30003'],['40001','40002']);
+  app.click('assign-review'); await settle();
+  app.click('assign-confirm'); await settle();
+  assert.equal(app.writes().length,1);
+  assert.match(app.dialog().textContent,/关联待核验/);
+  const refresh=app.dialog().find(node=>node.tag==='button'&&node.textContent==='回查结果');
+  assert.ok(refresh,'进度明细可刷新写前未知项');
+  ready=true;
+  const start=app.calls.length;
+  app.click(refresh); await settle();
+  assert.deepEqual(app.calls.slice(start),[{operation:'readAssignmentRelation',
+    input:{targetBmId:'20002',pixelId:'30003',adAccountId:'40001'}}]);
+  assert.doesNotMatch(app.dialog().textContent,/关联待核验/);
+  assert.equal(app.writes().length,1);
+});

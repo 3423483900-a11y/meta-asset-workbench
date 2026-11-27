@@ -1,4 +1,5 @@
 import { readAssetList } from './asset-list.mjs';
+import {requiredContracts} from '../contract-adapter.mjs';
 import { readReceiverPermissions } from './receiver-permissions.mjs';
 
 const businessId = value => typeof value === 'string' && /^\d+$/.test(value);
@@ -40,7 +41,8 @@ export function openAcceptWorkbench({adapter,context,sessionSignal,storage = glo
   let latest, armed;
 
   function availability() {
-    return sessionSignal?.aborted ? {ok:false,message:'操作环境已切换，请重新核实身份'} : adapter.availability('acceptAgreement');
+    return sessionSignal?.aborted ? {ok:false,message:'操作环境已切换，请重新核实身份'} :
+      requiredContracts(adapter,['acceptAgreement','readAgreementStatus','readReceiverPermissions','listAgreementAssets','listPendingAgreements']);
   }
   function cancel() { revision++; armed = null; latest = null; }
   function combined(signal) {

@@ -4,6 +4,14 @@ export function failure(code, message) {
   return { ok: false, code, message };
 }
 
+export function requiredContracts(adapter, operations) {
+  for (const operation of operations) {
+    const result=adapter.availability(operation);
+    if (!result.ok) return result;
+  }
+  return {ok:true};
+}
+
 const privateFields = new Set(['doc_id', 'fb_api_req_friendly_name', 'access_token', 'fb_dtsg', 'graphql', 'api']);
 function supported(contract, method) {
   if (!contract || contract.verified !== true || contract.method !== method) return false;

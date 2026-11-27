@@ -1,4 +1,5 @@
 import {openBatchQueue} from '../batch-queue.mjs';
+import {requiredContracts} from '../contract-adapter.mjs';
 import {readAssetList} from './asset-list.mjs';
 import {readReceiverPermissions} from './receiver-permissions.mjs';
 
@@ -6,6 +7,8 @@ const numeric = value => typeof value === 'string' && /^\d+$/.test(value);
 const denied = message => ({ok:false,message});
 const globalErrors = new Set(['AUTH_MISSING','AUTH_EXPIRED','IDENTITY_UNVERIFIED','LOGIN_REQUIRED','RATE_LIMITED','SECURITY_CHALLENGE']);
 const accountErrors = new Set(['ACCOUNT_UNAVAILABLE','ACCOUNT_FORBIDDEN']);
+const requiredOperations = ['assignPixel','readAssignmentRelation','readReceiverPermissions','readAssignmentAccount',
+  'listPixels','listAdAccounts'];
 const samePair = (data,input) => data?.targetBmId === input.targetBmId &&
   data.pixelId === input.pixelId && data.adAccountId === input.adAccountId;
 
@@ -19,8 +22,15 @@ function failureResult(response) {
 
 export function openAssignWorkbench({adapter,context,sessionSignal,...options}) {
   if (context?.role !== 'B') throw new Error('请先核实当前接收方身份');
-  const availability = () => adapter.availability('assignPixel');
+  const availability = () => requiredContracts(adapter,requiredOperations);
   const queue = openBatchQueue({...options,context,sessionSignal,kind:'assign',beforeSubmit:availability,submit,check});
+  const reads = {
+    execute(operation,input,identity,request) {
+      const wait = queue.snapshot().platformWait;
+      if (wait) return {ok:false,code:'RATE_LIMITED',message:wait.reason,retryAt:wait.retryAt};
+      return adapter.execute(operation,input,identity,request);
+    }
+  };
   const available = {pixels:new Map(),accounts:new Map()};
   const revisions = {pixels:0,accounts:0};
   const selected = new Map();
@@ -40,12 +50,13 @@ export function openAssignWorkbench({adapter,context,sessionSignal,...options}) 
   }
 
   async function permission(pixelId,signal) {
-    const evidence = await readReceiverPermissions({adapter,context,pixelId,signal});
-    return {...evidence,eligible:evidence.granted};
+    const evidence = await readReceiverPermissions({adapter:reads,context,pixelId,signal});
+    return {...evidence,eligible:evidence.granted,
+      reason:evidence.code ? '投放权限待核验 · '+evidence.reason : evidence.reason};
   }
 
   async function account(adAccountId,signal) {
-    const response = await adapter.execute('readAssignmentAccount',{targetBmId,adAccountId},context,{signal});
+    const response = await reads.execute('readAssignmentAccount',{targetBmId,adAccountId},context,{signal});
     if (!response.ok) return {...response,eligible:false,reason:response.message};
     const data = response.data;
     if (data?.targetBmId !== targetBmId || data.adAccountId !== adAccountId || typeof data.operable !== 'boolean') {
@@ -61,9 +72,7 @@ export function openAssignWorkbench({adapter,context,sessionSignal,...options}) 
     const filters = businessId ? {businessId} : {};
     const lookup = available[kind];
     lookup.clear();
-    const wait = queue.snapshot().platformWait;
-    const result = wait ? {items:[],scope:{kind,filters,bmId:targetBmId},complete:false,message:wait.reason} :
-      await readAssetList({adapter,context,kind,filters,signal});
+    const result = await readAssetList({adapter:reads,context,kind,filters,signal});
     const items = [];
     let stop = !result.complete ? result : null;
     if (stop && !changed()) pause(stop);
@@ -98,7 +107,7 @@ export function openAssignWorkbench({adapter,context,sessionSignal,...options}) 
   }
 
   async function relation(input,signal) {
-    const response = await adapter.execute('readAssignmentRelation',input,context,{signal});
+    const response = await reads.execute('readAssignmentRelation',input,context,{signal});
     if (!response.ok) return {...response,reason:response.message};
     const data = response.data;
     if (!samePair(data,input) || data.scope !== 'pair' || typeof data.linked !== 'boolean') {
@@ -113,6 +122,10 @@ export function openAssignWorkbench({adapter,context,sessionSignal,...options}) 
     const state = await relation(inputFor(row),sessionSignal);
     if (state.ok === false) return {...failureResult(state),checked:true};
     if (state.linked === true) return {kind:'success',reason:'已关联',checked:true};
+    if (row.sentAt == null) {
+      if (state.linked === false) return {kind:'success',reason:'尚未关联 · 未提交，可重新核对',checked:true};
+      return {kind:'unknown',reason:state.reason,checked:true};
+    }
     return {kind:'unknown',reason:'结果待核验 · '+state.reason,checked:true};
   }
 
@@ -152,14 +165,17 @@ export function openAssignWorkbench({adapter,context,sessionSignal,...options}) 
       if (pause(rights)) return denied(rights.reason);
       for (const [adAccountId,state] of accounts) {
         const input = {targetBmId,pixelId:pixel.pixelId,adAccountId};
-        const evidence = !rights.eligible ? rights : !state.eligible ? state : await relation(input,signal);
+        const canReadRelation = rights.eligible && state.eligible;
+        let evidence = rights.eligible ? state : rights;
+        if (canReadRelation) evidence = await relation(input,signal);
         if (changed()) return stale();
         if (pause(evidence)) return denied(evidence.reason);
-        if (accountErrors.has(evidence.code)) accounts.set(adAccountId,{...evidence,eligible:false});
+        if (canReadRelation && accountErrors.has(evidence.code)) accounts.set(adAccountId,{...evidence,eligible:false});
         const pending = evidence.linked === false && queue.pendingReason(pixel.pixelId,adAccountId);
         const send = evidence.linked === false && !pending;
+        const recheck = canReadRelation && evidence.linked === undefined && !accountErrors.has(evidence.code);
         rows.push({...pixel,targetId:adAccountId,accountName:available.accounts.get(adAccountId).name,
-          status:send?'queued':'skipped',linked:evidence.linked === true,reason:pending || evidence.reason});
+          status:send?'queued':'skipped',linked:evidence.linked === true,reason:pending || evidence.reason,recheck});
       }
     }
     for (const row of rows) {
