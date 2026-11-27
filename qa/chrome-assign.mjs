@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {fileURLToPath} from 'node:url';
+import {setTimeout as delay} from 'node:timers/promises';
 import {withWorkbench,waitFor} from './chrome-driver.mjs';
 import {controls} from './workbench-actions.mjs';
 
@@ -33,13 +34,29 @@ function row(page,pixel,account,outcome) {
     [pixel,account,outcome].map(word=>'r.innerText.includes('+JSON.stringify(word)+')').join('&&')+')');
 }
 
-await withWorkbench(directory,async open=>{
+await withWorkbench(directory,async (open,openPeer)=>{
   let page=await open();
   let ui=await selectPairing(page,['40001','40002']);
   const preview=await ui.text('dialog[open]');
   assert.ok(preview.includes('已关联') && preview.includes('4') && preview.includes('3'));
+  const peer=await openPeer();
   await ui.click('#assign-confirm');
   await waitFor('首个需要分配的组合已回查',async()=>await row(page,'30003','40002','已关联') || await row(page,'30004','40001','已关联'));
+  const code=await peer.evaluate(`(async()=>{
+    const {WorkbenchSession}=await import(chrome.runtime.getURL('session.mjs'));
+    const session=new WorkbenchSession(()=>({
+      availability:()=>({ok:true}),
+      execute:async op=>op==='verifyIdentity' ? {ok:true,data:{role:'B',accountId:'10002',bmId:'20002'}} :
+        {ok:false,code:'RATE_LIMITED',message:'测试平台要求暂停',retryAt:Date.now()+400}
+    }));
+    await session.verify({mode:'fixture'});
+    return (await session.adapter.execute('readAgreementStatus',{agreementId:'50001'},session.context)).code;
+  })()`);
+  assert.equal(code,'RATE_LIMITED');
+  await ui.contains('dialog[open]','已暂停',1300);
+  await peer.close();
+  await delay(5100);
+  await ui.contains('dialog[open]','未提交');
   await page.close();
   page=await open();ui=controls(page);
   await ui.button('分配给广告账户');

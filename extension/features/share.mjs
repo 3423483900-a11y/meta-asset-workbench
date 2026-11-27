@@ -128,6 +128,8 @@ function mount({ root, adapter, context, signal, sessionSignal }) {
   const list = el('div', {});
   const summary = el('span', { id:'share-selected-count', 'aria-live':'polite' });
   const other = el('p', { class:'progress-note' });
+  const sourceControls = el('div', { class:'flow-toolbar' });
+  const sourceStatus = el('p', { role:'status' });
   const progress = batchId => showProgress({ model, context, signal:lifespan, batchId, onCorrect:open });
   function open() {
     shareDrawer({ model, context, signal:lifespan, onSubmitted:progress, onClose:paintSelection });
@@ -136,17 +138,33 @@ function mount({ root, adapter, context, signal, sessionSignal }) {
   const write = model.availability();
   let request;
   let loading = false;
+  let checkingSource = false;
+  const recheck = button('share-recheck-source','重新核实来源限制',async () => {
+    if (checkingSource || recheck.disabled) return;
+    checkingSource = true;
+    recheck.disabled = true;
+    sourceStatus.textContent = '正在核实来源限制…';
+    try { sourceStatus.textContent = (await model.recheckSource()).message; }
+    catch (error) { sourceStatus.textContent = error.message; }
+    finally { checkingSource = false; if (!lifespan.aborted) paintSelection(); }
+  });
   function paintSelection() {
     const count = model.selection().length;
     summary.textContent = '已选 ' + count + ' 个像素';
     const queue = model.queue.snapshot();
+    if (queue.sourceRestriction) {
+      const gate = model.sourceCheckAvailability();
+      recheck.disabled = checkingSource || !!queue.busy || !gate.ok;
+      sourceControls.replaceChildren(el('span', {}, '来源 BM 分享受限 · ', queue.sourceRestriction,
+        gate.ok ? '' : ' · 来源限制核实不可用 · '+gate.message), recheck);
+    } else sourceControls.replaceChildren();
     start.disabled = !count || loading || source.value.trim() !== context.bmId || !!queue.busy;
     other.hidden = !queue.hasOtherPaused;
     other.textContent = queue.hasOtherPaused ? '另一个账号或 BM 有暂停的批次。当前身份可新建批次。' : '';
   }
   root.replaceChildren(el('section', {class:'flow-panel'},
     el('h2', {}, '来源像素'), el('p', {class:'flow-summary'}, '来源 BM · ', sourceLabel(context)),
-    form, status, list,
+    form, status, list, sourceControls, sourceStatus,
     write.ok ? null : el('p', {class:'progress-note'}, '分享发送已停用 · ', write.message),
     el('div', {class:'flow-toolbar'}, summary, start, button('share-progress', '进度明细', () => progress())),
     other));

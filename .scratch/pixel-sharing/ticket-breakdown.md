@@ -27,7 +27,9 @@
 | 5 | 08 B 端接收 | `node qa/chrome-accept.mjs` |
 | 6 | 09 B 端分配广告账户 | `node qa/chrome-assign.mjs` |
 
-三项业务共用一个本地样本服务的端到端回归见 [像素全流程测试](../../tests/pixel-lifecycle.test.mjs)。Chrome 实测记录见[工作台验收](../../qa/README.md)。工程验收使用独立的 Chrome 测试配置；01–03 保留线上补证状态。
+三项业务共用本地样本的端到端回归见[像素全流程测试](../../tests/pixel-lifecycle.test.mjs)。Chrome 实测记录见[工作台验收](../../qa/README.md)。工程验收使用独立的 Chrome 测试配置。01–03 保留线上补证状态。
+
+最终集成双审补测了两种中断。同一账号与 BM 在其他入口或另一工作台标签收到平台暂停时，分配批次保留进度，等待期满后须由操作员继续。来源 BM 已明确受限时，A 端重开仍显示限制，仅在只读核实确认该来源已获准分享后才能手动恢复。见[跨功能暂停回归](../../tests/session-queue.test.mjs)和[来源限制回归](../../tests/share-workbench.test.mjs)。
 
 ## 任务图允许的排期
 

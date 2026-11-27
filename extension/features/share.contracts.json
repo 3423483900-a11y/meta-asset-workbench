@@ -2,7 +2,7 @@
   "version": 1,
   "description": "本地测试契约。投放及事件分析是业务能力名称，真实权限字段由分享补证任务核实。",
   "fixture": {
-    "reads": { "checkShareTarget": {}, "readShareEvidence": {} },
+    "reads": { "checkShareSource": {}, "checkShareTarget": {}, "readShareEvidence": {} },
     "writes": { "sharePixel": {} }
   }
 }

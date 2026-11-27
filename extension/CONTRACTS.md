@@ -23,6 +23,8 @@ export default {
 
 `adapter.availability(operation)` 查询契约。调用 `await adapter.execute(operation, input, context)` 返回 `{ok:true,data}` 或 `{ok:false,code,message}`。真实写契约使用稳定名称 `sharePixel`、`acceptAgreement`、`assignPixel`。查询、写入和写后核验分别命名，由功能模块判断业务后置条件。
 
+分享方收到明确的来源 BM 分享限制后，可通过可选只读操作 `checkShareSource` 重新核实。输入为当前 `sourceBmId`，工作台核对响应中的相同业务编号和布尔值 `allowed`。只有 `allowed === true` 才允许恢复该来源。此结构是工作台的业务契约，真实平台字段仍须补证并在配置中映射。只读契约缺失时保留停发状态。
+
 ## 本地测试配置
 
 每个业务操作只登记一次，其他功能可复用已注册的操作。独立 JSON 配置示例：

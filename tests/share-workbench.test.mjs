@@ -94,6 +94,27 @@ test('分享勾选只接受当前来源 BM 已读到的像素业务编号，切�
 });
 
 
+test('分享在途期间发生平台暂停，稍后到达的回执先保留到手动回查',async t => {
+  const receipt = Promise.withResolvers();
+  const h = await host(t,{sharePixel:async input => {
+    await receipt.promise;
+    return ok({...input,receiptId:'retained'});
+  }});
+  await h.select('31','32');
+  h.model.confirm(await h.model.review('81'));
+  await settle();
+  const checks = () => h.calls.filter(([operation])=>operation==='readShareEvidence').length;
+  const before = checks();
+  h.model.queue.pauseForPlatform('平台限流',1200);
+  await h.clock.advance(2500);
+  receipt.resolve();
+  await settle();
+  assert.equal(checks(),before);
+  const [first,second] = h.batch().items;
+  assert.deepEqual([first.receiptId,first.status,second.status],['retained','unknown','queued']);
+  assert.equal(h.batch().status,'paused');
+});
+
 test('非法目标不读取；只有跨账号预查确认目标不存在才报告查无', async t => {
   let scope = 'partners';
   const h = await host(t,{checkShareTarget: input => ok({...input,scope,exists:false})});
@@ -482,6 +503,89 @@ test('像素列表确认来源受限会停止该 BM 的待发项',async t=>{
   assert.equal(h.writes().length,1);
 });
 
+test('重新核实来源仅在受限时读取，同一来源明确获准后仍需手动继续旧批次', async t => {
+  let source;
+  const handlers = {
+    sharePixel: input => error('SOURCE_RESTRICTED','来源尚无分享资格'),
+    checkShareSource: () => ok(source)
+  };
+  const first = await host(t,handlers);
+  assert.equal(typeof first.model.recheckSource,'function','来源受限可单独回查');
+  await first.model.recheckSource();
+  assert.deepEqual(first.calls,[]);
+  await first.select('31','32');
+  const id = first.model.confirm(await first.model.review('81'));
+  await settle();
+  first.session.abort();
+  const options = {storage:first.storage,clock:first.clock};
+  const independent = await host(t,{}, {...options,context:{...context,accountId:'10009'}});
+  await independent.select('34');
+  independent.model.confirm(await independent.model.review('81'));
+  assert.equal(independent.writes().length,1);
+  const again = await host(t,{checkShareSource:handlers.checkShareSource},options);
+  assert.deepEqual(again.calls,[]);
+  await again.select('33');
+  assert.equal((await again.model.review('81')).canConfirm,false);
+  for (source of [
+    {sourceBmId:'20001',permissions:{advertise:true,analyzeEvents:true}},
+    {sourceBmId:'20009',allowed:true}, {allowed:true},
+    {sourceBmId:'20001',allowed:false}, {sourceBmId:'20001',allowed:'true'}
+  ]) {
+    assert.equal((await again.model.recheckSource()).ok,false);
+    assert.equal(again.model.queue.snapshot().sourceRestriction,'来源尚无分享资格');
+  }
+  source = {sourceBmId:'20001',allowed:true};
+  assert.equal((await again.model.recheckSource()).ok,true);
+  assert.equal(again.batch().status,'paused');
+  await again.clock.advance(6000);
+  assert.deepEqual(again.writes(),[]);
+  again.session.abort();
+  const verified = await host(t,{},options);
+  assert.equal(verified.model.queue.snapshot().sourceRestriction,undefined);
+  await verified.model.queue.resume(id);
+  assert.deepEqual(verified.writes().map(input=>input.pixelId),['32']);
+});
+
+test('来源核实在途中收到新的来源限制，旧的允许证据不能解除新限制',async t=>{
+  const delayed = Promise.withResolvers();
+  const h = await host(t,{checkShareSource:()=>delayed.promise});
+  h.model.queue.restrictSource('来源分享受限');
+  assert.equal(typeof h.model.recheckSource,'function');
+  const checking = h.model.recheckSource();
+  h.model.queue.restrictSource('来源分享受限');
+  delayed.resolve(ok({sourceBmId:context.bmId,allowed:true}));
+  assert.equal((await checking).ok,false);
+  assert.equal(h.model.queue.snapshot().sourceRestriction,'来源分享受限');
+});
+
+test('再次手动核实明确仍受限后，先前迟到的允许回包无法解除限制',async t=>{
+  const delayed = Promise.withResolvers();
+  let response = delayed.promise;
+  const h = await host(t,{checkShareSource:()=>response});
+  h.model.queue.restrictSource('来源分享受限');
+  const older = h.model.recheckSource();
+  response = ok({sourceBmId:context.bmId,allowed:false});
+  assert.equal((await h.model.recheckSource()).ok,false);
+  delayed.resolve(ok({sourceBmId:context.bmId,allowed:true}));
+  assert.equal((await older).ok,false);
+  assert.equal(h.model.queue.snapshot().sourceRestriction,'来源分享受限');
+});
+
+test('来源受限期间确认目标 BM 不存在，解除来源限制后仍须修正目标',async t=>{
+  const pending = Promise.withResolvers();
+  const h = await host(t,{sharePixel:()=>pending.promise,checkShareSource:input=>ok({...input,allowed:true})});
+  await h.select('31','32');
+  const id = h.model.confirm(await h.model.review('81'));
+  h.model.queue.restrictSource('来源暂停分享');
+  pending.resolve(error('TARGET_BM_NOT_FOUND','目标 BM 不存在'));
+  await settle();
+  assert.equal((await h.model.recheckSource()).ok,true);
+  assert.equal(h.batch().status,'target-missing');
+  await h.model.queue.resume(id);
+  await h.clock.advance(5000);
+  assert.deepEqual(h.writes().map(input=>input.pixelId),['31']);
+});
+
 test('实时契约在确认后失效，恢复时保留所有未发项直到核实契约',async t => {
   const h=await host(t);
   await h.select('31','32');
@@ -499,4 +603,3 @@ test('实时契约在确认后失效，恢复时保留所有未发项直到核�
   assert.match(again.batch().reason,/契约/);
   assert.deepEqual(again.writes(),[]);
 });
-

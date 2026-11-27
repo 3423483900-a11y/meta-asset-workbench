@@ -23,7 +23,8 @@ function failureResult(response) {
 export function openAssignWorkbench({adapter,context,sessionSignal,...options}) {
   if (context?.role !== 'B') throw new Error('请先核实当前接收方身份');
   const availability = () => requiredContracts(adapter,requiredOperations);
-  const queue = openBatchQueue({...options,context,sessionSignal,kind:'assign',beforeSubmit:availability,submit,check});
+  const queue = openBatchQueue({...options,context,sessionSignal,kind:'assign',platformStops:adapter.platformStops,
+    beforeSubmit:availability,submit,check});
   const reads = {
     execute(operation,input,identity,request) {
       const wait = queue.snapshot().platformWait;

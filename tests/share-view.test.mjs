@@ -30,7 +30,7 @@ class Element extends EventTarget {
   }
 }
 
-async function openWorkbench(t, { delayedTarget, mode = 'fixture' } = {}) {
+async function openWorkbench(t, { delayedTarget, mode = 'fixture', sourceRestricted = false } = {}) {
   assert.deepEqual(feature.roles, ['A']);
   const body = new Element('body');
   const root = new Element('section');
@@ -56,9 +56,15 @@ async function openWorkbench(t, { delayedTarget, mode = 'fixture' } = {}) {
   const writes = mode === 'fixture' ? {version:1,operations:{sharePixel:{}}}
     : JSON.parse(await readFile(new URL('../extension/config/live-writes.json',import.meta.url),'utf8'));
   const adapter = new ContractTransportAdapter({
-    mode, reads:{version:1,operations:{listPixels:read,checkShareTarget:read,readShareEvidence:read}}, writes,
+    mode, reads:{version:1,operations:{listPixels:read,checkShareTarget:read,readShareEvidence:read,
+      ...(mode === 'fixture' ? {checkShareSource:{}} : {})}}, writes,
     async transport({operation,input}) {
       calls.push({operation,input});
+      if (operation === 'listPixels' && sourceRestricted) {
+        sourceRestricted = false;
+        return {ok:false,code:'SOURCE_RESTRICTED',message:'当前来源尚无分享资格'};
+      }
+      if (operation === 'checkShareSource') return {ok:true,data:{sourceBmId:input.sourceBmId,allowed:true}};
       if (operation === 'listPixels') return {ok:true, data:{
         items:pixels.filter(row => !input.businessId || input.businessId === row.businessId), page_info:{has_next_page:false}
       }};
@@ -121,6 +127,30 @@ test('从分享抽屉确认后只写缺项像素，进度明细可手动回查',
   app.click('share-refresh'); await setImmediate();
   assert.ok(app.calls.filter(call => call.operation === 'readShareEvidence').length > previous);
   assert.match(app.activeDialog().textContent, /已完成/);
+});
+
+test('无批次也可在 A 端重新核实来源限制，获准后不自动发送',async t=>{
+  const app=await openWorkbench(t,{sourceRestricted:true});
+  assert.match(app.root.textContent,/当前来源尚无分享资格/);
+  const control=app.by('share-recheck-source');
+  assert.ok(control,'受限来源须有手动核实入口');
+  assert.equal(control.textContent,'重新核实来源限制');
+  assert.equal(app.calls.filter(c=>c.operation==='checkShareSource').length,0);
+  app.click('share-recheck-source');
+  await setImmediate();
+  assert.equal(app.calls.filter(c=>c.operation==='checkShareSource').length,1);
+  assert.ok(!app.by('share-recheck-source'),'来源获准后不再提供此操作');
+  assert.match(app.root.textContent,/当前来源已获准分享/);
+  assert.deepEqual(app.written(),[]);
+});
+
+test('真实来源受限且缺少核实契约时，显示限制和只读契约原因',async t=>{
+  const app=await openWorkbench(t,{sourceRestricted:true,mode:'live'});
+  assert.match(app.root.textContent,/当前来源尚无分享资格/);
+  assert.match(app.root.textContent,/来源限制核实.{0,20}契约未配置/);
+  assert.equal(app.by('share-recheck-source')?.disabled,true);
+  assert.equal(app.calls.filter(c=>c.operation==='checkShareSource').length,0);
+  assert.deepEqual(app.written(),[]);
 });
 
 test('关闭等待预查的抽屉后，迟到结果无法打开确认或产生分享', async t => {

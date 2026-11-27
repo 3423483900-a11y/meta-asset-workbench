@@ -632,7 +632,7 @@ test('an unavailable original target cannot stop the separately reviewed shares 
   assert.match(h.batch().items[0].reason, /旧目标/);
 });
 
-test('a source restriction stops every outstanding share for the same BM and rejects new writes in this session', async () => {
+test('a source restriction stops outstanding shares and rejects new writes after reopening the same identity', async () => {
   const h = host({kind: 'share'});
   const first = h.queue.start(pairs.slice(0,2));
   const sibling = h.queue.start(pairs.slice(2));
@@ -645,15 +645,29 @@ test('a source restriction stops every outstanding share for the same BM and rej
   assert.equal(h.calls.length, 1);
   h.queue.close();
   const reopened = host({kind: 'share', storage: h.options.storage, clock: h.clock});
-  assert.equal(reopened.queue.snapshot().sourceRestriction, undefined);
+  assert.equal(reopened.queue.snapshot().sourceRestriction, '来源 BM 尚未获准分享');
   for (const id of [first, sibling]) reopened.queue.resume(id);
   await reopened.clock.advance(5000);
   assert.deepEqual(reopened.calls, []);
   const recovered = reopened.queue.snapshot().batches.find(batch => batch.id === sibling);
   assert.equal(recovered.status, 'source-restricted');
   assert.deepEqual(recovered.items.map(row => row.status), ['queued', 'queued']);
-  reopened.queue.start(pairs.slice(0,1));
-  assert.equal(reopened.calls.length, 1);
+  assert.throws(() => reopened.queue.start(pairs.slice(0,1)), /来源 BM 尚未获准分享/);
+  assert.deepEqual(reopened.calls, []);
+});
+
+test('an older source-restricted batch restores the scope restriction even after its pending shares are abandoned', async () => {
+  const storage = new LocalRecords();
+  storage.setItem('pixel.batch.v1.fixture.1.2.share.old', JSON.stringify({
+    id:'old',kind:'share',status:'source-restricted',reason:'旧批次记录的来源限制',
+    items:[{pixelId:'11',targetId:'81',status:'queued'}]
+  }));
+  const first = host({kind:'share',storage});
+  assert.equal(first.queue.snapshot().sourceRestriction, '旧批次记录的来源限制');
+  first.queue.abandon('old');
+  first.queue.close();
+  const reopened = host({kind:'share',storage});
+  assert.throws(() => reopened.queue.start(pairs), /旧批次记录的来源限制/);
 });
 
 test('reopening preserves a target-missing stop while an already sent item remains ambiguous',async()=>{

@@ -6,6 +6,11 @@ function checkScope({sourceBmId,targetBmId},context) {
 }
 
 export const fixtureHandlers={
+  checkShareSource({sourceBmId},context) {
+    if (fixtureRole(context)!=='A' || sourceBmId!==context.bmId)
+      return {ok:false,code:'SCOPE_DENIED',message:'无法核实当前来源 BM'};
+    return {sourceBmId,allowed:true};
+  },
   checkShareTarget(input,context) {
     return checkScope(input,context) ?? {sourceBmId:input.sourceBmId,targetBmId:input.targetBmId,
       scope:'partners',exists:null};

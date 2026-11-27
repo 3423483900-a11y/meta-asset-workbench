@@ -146,7 +146,14 @@ export async function withWorkbench(directory, test) {
       };
     }
     console.log(product + '，已启用 MV3 扩展 ' + manifest.version + '，后台 ' + manifest.background.service_worker);
-    await test(open);
+    async function openPeer() {
+      const url=base+'workbench.html?qa-peer';
+      const {targetId}=await send('Target.createTarget',{url});
+      const evaluate=await attach(targetId);
+      await waitFor('同配置第二个工作台',()=>evaluate('location.href==='+JSON.stringify(url)+' && document.readyState==="complete"'));
+      return {evaluate,close:()=>send('Target.closeTarget',{targetId})};
+    }
+    await test(open,openPeer);
     assert.deepEqual(pageErrors, [], '工作台或扩展后台出现错误');
     assert.deepEqual(network, [], '监测到工作台或扩展后台发起 HTTP(S) 请求');
     console.log('观测窗口内，工作台与扩展后台发起的 HTTP(S) 请求 0，脚本错误 0。');

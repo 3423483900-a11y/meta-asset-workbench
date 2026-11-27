@@ -32,6 +32,23 @@ export function openShareWorkbench({adapter,context,sessionSignal,...options}) {
   if (context?.role !== 'A') throw new Error('请先核实分享方身份');
   const inputFor = row => ({sourceBmId:context.bmId,targetBmId:row.targetId,pixelId:row.pixelId});
   const availability = () => requiredContracts(adapter,['sharePixel','readShareEvidence','listPixels']);
+  function sourceCheckAvailability() {
+    const gate = adapter.availability('checkShareSource');
+    if (gate.ok && context.mode === 'live' && gate.data?.method !== 'GET') return denied('需要已核实的来源只读契约');
+    return gate;
+  }
+  async function checkSource() {
+    const gate = sourceCheckAvailability();
+    if (!gate.ok) return gate;
+    const response = await adapter.execute('checkShareSource',{sourceBmId:context.bmId},context,{signal:sessionSignal});
+    if (!response.ok) {
+      pauseOnError(response);
+      return response;
+    }
+    const data = response.data;
+    if (data?.sourceBmId !== context.bmId || data.allowed !== true) return denied('尚未核实当前来源已获准分享');
+    return {ok:true};
+  }
   function transportError(response) {
     const kind = globalErrors.has(response.code) ? 'global-error' :
       ({TARGET_BM_NOT_FOUND:'target-missing',SOURCE_RESTRICTED:'source-restricted',ITEM_FAILED:'item-error'})[response.code] ?? 'unknown';
@@ -61,9 +78,10 @@ export function openShareWorkbench({adapter,context,sessionSignal,...options}) {
     if (!response.ok) return transportError(response);
     if (!samePair(response.data,input) || typeof response.data.receiptId !== 'string' || !response.data.receiptId.trim())
       return {kind:'unknown',reason:'回执未能对应本项分享，结果待核验'};
-    return check(row);
+    return {kind:'receipt',receiptId:response.data.receiptId};
   }
-  const queue = openBatchQueue({context,sessionSignal,...options,kind:'share',beforeSubmit:availability,submit,check});
+  const queue = openBatchQueue({context,sessionSignal,...options,kind:'share',platformStops:adapter.platformStops,
+    beforeSubmit:availability,submit,check,checkSource});
   function waitMessage() {
     const wait=queue.snapshot().platformWait;
     return wait && (wait.reason+' · 请等待至 '+new Date(wait.retryAt).toLocaleString('zh-CN'));
@@ -199,5 +217,6 @@ export function openShareWorkbench({adapter,context,sessionSignal,...options}) {
   }
 
   return {queue, load, select, review, confirm, cancel, correct, endCorrection, refresh, availability,
+    sourceCheckAvailability, recheckSource:queue.recheckSource,
     selection: () => structuredClone([...selected.values()])};
 }
