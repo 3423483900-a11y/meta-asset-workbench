@@ -1,9 +1,40 @@
 import { ContractTransportAdapter, failure } from './contract-adapter.mjs';
 import { createGraphTransport } from './graph-transport.mjs';
 
-export async function createEnvironment({ readJSON, features = [], liveTransport = createGraphTransport() }) {
+export async function createEnvironment({
+  readJSON, features = [], liveTransport, fetchImpl,
+  importProvider = path => import(new URL(path, import.meta.url).href)
+}) {
+  let provider;
+  async function loadProvider() {
+    const config = await readJSON('config/authorization.json');
+    if (config?.version !== 1 || typeof config.module !== 'string' ||
+        !/^\.\/providers\/[\w-]+\.mjs$/.test(config.module)) return null;
+    const module = await importProvider(config.module);
+    return typeof module.authorize === 'function' ? module.authorize : null;
+  }
+  const onlineTransport = liveTransport ?? createGraphTransport({
+    fetchImpl,
+    async authorize(context, operation) {
+      provider ??= loadProvider();
+      const authorize = await provider;
+      return authorize ? authorize(context, operation) : null;
+    }
+  });
+  const isMap = value => value && typeof value === 'object' && !Array.isArray(value);
+  async function load(name, shape) {
+    try {
+      const config = await readJSON('config/' + name);
+      if (Number.isInteger(config?.version) && shape(config)) return config;
+    } catch {
+      // Independent sources can still operate when one file is unreadable.
+    }
+    return { problem: failure('CONFIG_UNAVAILABLE', '请检查本地配置文件 ' + name) };
+  }
   const [reads, writes, fixture] = await Promise.all([
-    readJSON('config/live-reads.json'), readJSON('config/live-writes.json'), readJSON('config/fixture.json')
+    load('live-reads.json', config => isMap(config.operations)),
+    load('live-writes.json', config => isMap(config.operations)),
+    load('fixture.json', config => [config.reads, config.writes, config.identities, config.scenarios].every(isMap))
   ]);
   const fixtureReads = { ...fixture.reads };
   const fixtureWrites = { ...fixture.writes };
@@ -47,10 +78,10 @@ export async function createEnvironment({ readJSON, features = [], liveTransport
     adapterFor(mode) {
       return mode === 'fixture'
         ? new ContractTransportAdapter({
-            mode, reads: {version: fixture.version, operations: fixtureReads},
-            writes: {version: fixture.version, operations: fixtureWrites}, transport: fixtureTransport
+            mode, reads: fixture.problem ? fixture : {version: fixture.version, operations: fixtureReads},
+            writes: fixture.problem ? fixture : {version: fixture.version, operations: fixtureWrites}, transport: fixtureTransport
           })
-        : new ContractTransportAdapter({mode, reads, writes, transport: liveTransport});
+        : new ContractTransportAdapter({mode, reads, writes, transport: onlineTransport});
     }
   };
 }

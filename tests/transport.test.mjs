@@ -106,3 +106,41 @@ test('读取失败和写入结果不明均返回可判定失败，只有配置�
   assert.equal((await adapter.execute('assign', {}, accountA)).code, 'RESULT_UNKNOWN');
   assert.equal((await adapter.execute('read', {}, accountA)).code, 'READ_FAILED');
 });
+
+test('未取得授权或授权提供方不可用时，请求未发出，显示授权状态', async () => {
+  const { createGraphTransport } = await import('../extension/graph-transport.mjs');
+  const contract = {
+    verified: true, documentation: 'https://developers.facebook.com/docs/graph-api/', apiVersion: 'v23.0',
+    path: ['me'], method: 'GET', params: [], responsePath: ['id']
+  };
+  let sends = 0;
+  for (const authorize of [async () => null, async () => { throw new Error('authorization unavailable'); }]) {
+    const adapter = new ContractTransportAdapter({
+      mode:'live', reads:{version:1,operations:{lookup:contract}},
+      transport:createGraphTransport({authorize, fetchImpl:() => { sends++; }})
+    });
+    assert.equal((await adapter.execute('lookup', {}, accountA)).code, 'AUTH_MISSING');
+  }
+  assert.equal(sends, 0);
+});
+
+test('等待授权时环境终止，在实际请求之前拦截', async () => {
+  const { createGraphTransport } = await import('../extension/graph-transport.mjs');
+  let release, sends = 0;
+  const life = new AbortController();
+  const adapter = new ContractTransportAdapter({
+    mode:'live', reads:{version:1,operations:{lookup:{
+      verified:true, documentation:'https://developers.facebook.com/docs/graph-api/', apiVersion:'v23.0',
+      path:['me'],method:'GET',params:[],responsePath:['id']
+    }}},
+    transport:createGraphTransport({
+      authorize:() => new Promise(resolve => {release=resolve;}),
+      fetchImpl:() => { sends++; return Response.json({id:'1'}); }
+    })
+  });
+  const result = adapter.execute('lookup', {}, accountA, {signal:life.signal});
+  life.abort();
+  release('test-only');
+  assert.equal((await result).code, 'IDENTITY_UNVERIFIED');
+  assert.equal(sends, 0);
+});

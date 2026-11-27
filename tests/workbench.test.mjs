@@ -64,3 +64,80 @@ test('同一业务入口在测试配置读出空清单、拒绝和未知回执�
   assert.equal((await fixture.execute('share', {scenario:'unknown'}, {})).code, 'RESULT_UNKNOWN');
   assert.equal((await shared.adapterFor('live').execute('share', {}, {})).code, 'CONTRACT_UNCONFIGURED');
 });
+
+test('任何一份配置损坏时，仅影响它所描述的能力，其他来源和读写配置仍然可用', async () => {
+  const contract = {
+    verified:true, documentation:'https://developers.facebook.com/docs/graph-api/', apiVersion:'v23.0',
+    path:['me'],method:'GET',params:[],responsePath:[]
+  };
+  const reads = {version:1,operations:{verifyIdentity:contract}};
+  const writes = {version:1,operations:{assign:{...contract,method:'POST'}}};
+  for (const badFile of ['live-reads.json','live-writes.json','fixture.json']) {
+    for (const broken of [false, true]) {
+      const local = await createEnvironment({
+        readJSON: path => {
+          if (path.endsWith(badFile)) {
+            if (broken) throw Error('unreadable');
+            return { accidentally: 'corrupt' };
+          }
+          if (path.endsWith('live-reads.json')) return reads;
+          if (path.endsWith('live-writes.json')) return writes;
+          return readJSON(path);
+        },
+        liveTransport: async () => ({ok:true,data:'configured'})
+      });
+      const live = local.adapterFor('live');
+      const fixture = local.adapterFor('fixture');
+      for (const [file, adapter, operation] of [
+        ['live-reads.json', live, 'verifyIdentity'], ['live-writes.json', live, 'assign'], ['fixture.json', fixture, 'verifyIdentity']
+      ]) {
+        const result = await adapter.execute(operation, {role:'A',scenario:'verified'}, {});
+        if (file === badFile) {
+          assert.equal(result.code, 'CONFIG_UNAVAILABLE');
+          assert.ok(result.message.includes(file));
+        } else assert.equal(result.ok, true);
+      }
+    }
+  }
+});
+
+test('工作台启动从本地部署配置载入授权提供方，绑定实际读写以及当前身份；未配置保持零发送', async () => {
+  const graph = {
+    verified:true, documentation:'https://developers.facebook.com/docs/graph-api/', apiVersion:'v23.0',
+    path:['me'], method:'GET', params:[], responsePath:[]
+  };
+  for (const provider of ['./providers/team-auth.mjs', null, 'https://outside.example/auth.mjs']) {
+    const sent = [], loaded = [], grants = [];
+    const env = await createEnvironment({
+      readJSON: path => {
+        if (path.endsWith('authorization.json')) return {version:1, module:provider};
+        if (path.endsWith('live-reads.json')) return {version:1,operations:{verifyIdentity:graph}};
+        if (path.endsWith('live-writes.json')) return {version:1,operations:{assign:{...graph,method:'POST'}}};
+        return readJSON(path);
+      },
+      importProvider: async path => {
+        loaded.push(path);
+        return {authorize:async (context, operation) => {
+          grants.push([context.bmId, operation]); return 'controlled-bearer';
+        }};
+      },
+      fetchImpl: async (url, init) => {
+        sent.push(init.method);
+        return Response.json({accountId:'10001',bmId:'20001',role:'A'});
+      }
+    });
+    const session = new WorkbenchSession(env.adapterFor);
+    const result = await session.verify({mode:'live'});
+    if (provider === './providers/team-auth.mjs') {
+      assert.equal(result.ok,true);
+      assert.equal((await session.adapter.execute('assign', {}, result.context)).ok,true);
+      assert.deepEqual(loaded, [provider]);
+      assert.deepEqual(sent, ['GET','POST']);
+      assert.deepEqual(grants, [[undefined,'verifyIdentity'],['20001','assign']]);
+    } else {
+      assert.equal(result.code,'AUTH_MISSING');
+      assert.deepEqual(loaded, []);
+      assert.deepEqual(sent, []);
+    }
+  }
+});

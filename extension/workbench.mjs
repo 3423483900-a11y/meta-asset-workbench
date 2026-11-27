@@ -97,7 +97,7 @@ async function start() {
     const mode = currentMode();
     const role = byId('identity').value;
     const scenario = byId('scenario').value;
-    const checking = session.verify({mode, role, scenario});
+    const checking = session.verify({mode, role, scenario}, lifecycle.signal);
     localStorage.setItem(prefsKey, JSON.stringify({mode, identity: role, scenario}));
     navigate(null, false);
     identityPanel();
@@ -135,4 +135,3 @@ start().catch(error => {
   byId('verify').disabled = false;
   byId('verify').onclick = () => location.reload();
 });
-

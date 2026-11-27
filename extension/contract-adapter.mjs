@@ -22,6 +22,10 @@ export class ContractTransportAdapter {
 
   availability(operation) {
     const source = [this.reads, this.writes].find(config => Object.hasOwn(config?.operations ?? {}, operation));
+    if (!source) {
+      const unavailable = this.reads?.problem ?? this.writes?.problem;
+      if (unavailable) return unavailable;
+    }
     if (source && source.version !== 1) return failure('CONTRACT_VERSION_MISMATCH', '契约版本不匹配');
     const contract = source?.operations[operation];
     if (this.mode !== 'fixture' && (this.mode !== 'live' || !supported(contract, source === this.reads ? 'GET' : 'POST'))) {
@@ -30,11 +34,12 @@ export class ContractTransportAdapter {
     return contract ? { ok: true, data: contract } : failure('CONTRACT_UNCONFIGURED', '契约未配置');
   }
 
-  async execute(operation, input, context) {
+  async execute(operation, input, context, { signal } = {}) {
     const result = this.availability(operation);
     if (!result.ok) return result;
+    if (signal?.aborted) return failure('IDENTITY_UNVERIFIED', '操作环境已切换');
     try {
-      return await this.transport({ operation, input, context, contract: result.data });
+      return await this.transport({ operation, input, context, signal, contract: result.data });
     } catch {
       return Object.hasOwn(this.writes?.operations ?? {}, operation)
         ? failure('RESULT_UNKNOWN', '结果待核验')

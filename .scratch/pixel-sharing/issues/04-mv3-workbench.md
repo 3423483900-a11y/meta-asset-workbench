@@ -1,4 +1,5 @@
 Status: ready-for-agent
+Resolution: completed
 Type: task
 Blocked by: 无
 
@@ -19,3 +20,5 @@ Blocked by: 无
 依据：[V1 规格](../spec.md)、[操作标识配置 ADR](../../../docs/adr/0002-operation-identifiers.md)。
 
 ## Comments
+
+2026-11-27 已完成。规范审查修复读写配置容错隔离。需求审查修复业务编号类型校验和授权提供方接入，并补入 qa/README.md 的 Chrome 157 工具栏动作实测。18 项单测通过；测试环境未发送业务请求。

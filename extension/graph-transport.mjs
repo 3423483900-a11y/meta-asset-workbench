@@ -2,7 +2,7 @@ import { failure } from './contract-adapter.mjs';
 
 // An authorization provider supplies a scoped bearer. The extension never reads Meta tabs.
 export function createGraphTransport({ authorize = async () => null, fetchImpl = globalThis.fetch } = {}) {
-  return async ({ contract, context, operation, input }) => {
+  return async ({ contract, context, operation, input, signal }) => {
     const path = [];
     for (const part of contract.path) {
       const match = /^\{(\w+)\}$/.exec(part);
@@ -22,10 +22,16 @@ export function createGraphTransport({ authorize = async () => null, fetchImpl =
         params.set(key, typeof value === 'object' ? JSON.stringify(value) : String(value));
       }
     }
-    const token = await authorize(context, operation);
+    let token;
+    try {
+      token = await authorize(context, operation);
+    } catch {
+      return failure('AUTH_MISSING', '当前身份的授权不可用');
+    }
     if (typeof token !== 'string' || !token.trim()) return failure('AUTH_MISSING', '缺少当前身份的授权');
+    if (signal?.aborted) return failure('IDENTITY_UNVERIFIED', '操作环境已切换');
     const init = {
-      method: contract.method, headers: { Authorization: 'Bearer ' + token },
+      method: contract.method, signal, headers: { Authorization: 'Bearer ' + token },
       credentials: 'omit', redirect: 'error', cache: 'no-store'
     };
     if (init.method === 'GET') url.search = params.toString();
