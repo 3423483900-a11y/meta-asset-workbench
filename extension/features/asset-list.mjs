@@ -15,7 +15,8 @@ function assetRow(row, list, context) {
       pixelIds: Array.isArray(row?.pixelIds) ? row.pixelIds.map(textId).filter(Boolean) : []
     };
   }
-  const assetType = list.assetType ?? textId(row?.assetType);
+  const reportedType = textId(row?.assetType);
+  const assetType = list.assetType ?? (reportedType?.toLowerCase() === 'unknown' ? null : reportedType);
   const conflictingType = list.assetType && row?.assetType != null && row.assetType !== list.assetType;
   const businessId = conflictingType ? null : textId(row?.businessId);
   const mapping = row?.detailMapping;
@@ -28,6 +29,26 @@ function assetRow(row, list, context) {
   };
 }
 
+// A missing field cannot establish whether this row belongs to the filtered scope.
+function matchesFilters(kind, filters, item, rawRow) {
+  if (filters.businessId && item.businessId && item.businessId !== filters.businessId) return false;
+  if (kind === 'agreementAssets' && filters.assetType) {
+    return item.assetType ? item.assetType === filters.assetType : null;
+  }
+  if (kind !== 'agreements') return true;
+  let verified = true;
+  for (const field of ['agreementId', 'sourceBmId']) {
+    if (!filters[field]) continue;
+    if (!item[field]) verified = false;
+    else if (item[field] !== filters[field]) return false;
+  }
+  if (filters.pixelId && !item.pixelIds.includes(filters.pixelId)) {
+    if (Array.isArray(rawRow?.pixelIds) && rawRow.pixelIds.every(textId)) return false;
+    verified = false;
+  }
+  return verified ? true : null;
+}
+
 export async function readAssetList({ adapter, context, kind, filters = {}, signal }) {
   const list = lists[kind];
   const scope = {
@@ -36,7 +57,8 @@ export async function readAssetList({ adapter, context, kind, filters = {}, sign
   };
   const pages = [];
   const items = [];
-  const seen = new Set();
+  const seenCursors = new Set();
+  const seenItems = new Set();
   const incomplete = (code, reason) => ({
     items, complete: false, fullAgreement: false, pages, scope, code, reason, message: '完整性未知 · ' + reason
   });
@@ -48,6 +70,7 @@ export async function readAssetList({ adapter, context, kind, filters = {}, sign
   }
   let cursor = null;
   let missingPixel = false;
+  let unverifiedFilter = false;
   while (true) {
     if (signal?.aborted) return incomplete('QUERY_CHANGED', '查询环境或筛选条件已切换');
     const response = await adapter.execute(list.operation, { ...scope.filters, cursor }, context, { signal });
@@ -63,7 +86,13 @@ export async function readAssetList({ adapter, context, kind, filters = {}, sign
     }
     for (const row of rows) {
       const item = assetRow(row, list, context);
-      if (scope.filters.businessId && item.businessId && item.businessId !== scope.filters.businessId) continue;
+      const matches = matchesFilters(kind, scope.filters, item, row);
+      if (matches === null) unverifiedFilter = true;
+      if (!matches) continue;
+      const key = kind === 'agreements' ? item.agreementId :
+        item.assetType && item.businessId && JSON.stringify([item.assetType, item.businessId]);
+      if (key && seenItems.has(key)) continue;
+      if (key) seenItems.add(key);
       items.push(item);
     }
     const flag = info?.has_next_page;
@@ -78,10 +107,11 @@ export async function readAssetList({ adapter, context, kind, filters = {}, sign
     }
     if (flag !== true) return incomplete('UNKNOWN_END', '缺少明确的末页标志');
     if (typeof next !== 'string' || !next.trim()) return incomplete('MISSING_CURSOR', '续页缺少可用游标');
-    if (seen.has(next)) return incomplete('REPEATED_CURSOR', '续页游标重复');
-    seen.add(next);
+    if (seenCursors.has(next)) return incomplete('REPEATED_CURSOR', '续页游标重复');
+    seenCursors.add(next);
     cursor = next;
   }
+  if (unverifiedFilter) return incomplete('UNVERIFIED_FILTER', '部分条目缺少核对筛选条件所需的字段');
   const unresolved = items.some(row => kind === 'agreements' ? !row.agreementId : !row.businessId || !row.assetType);
   if (unresolved) return incomplete('UNVERIFIED_ASSET', '资产身份待核实，请核对业务编号与类型');
   const reason = '本次查询已读到明确末页';

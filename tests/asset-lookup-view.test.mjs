@@ -97,3 +97,16 @@ for (const lifecycle of ['view', 'session']) {
     assert.doesNotMatch(lookup.root.textContent, /上一范围的像素/);
   });
 }
+
+test('资产查找结果保留读取受限的具体原因，不将其报为查无资产', async t => {
+  const { root, ready } = await openLookup(t, () => ({
+    ok: false, code: 'CONTRACT_UNCONFIGURED', message: '契约未配置'
+  }));
+  await ready;
+  const results = root.find('lookup-results').textContent;
+  assert.match(results, /完整性未知/);
+  assert.match(results, /读取能力受限/);
+  assert.match(results, /契约未配置/);
+  assert.doesNotMatch(results, /没有匹配|未查到/);
+  assert.match(root.find('lookup-evidence').textContent, /0 页/);
+});

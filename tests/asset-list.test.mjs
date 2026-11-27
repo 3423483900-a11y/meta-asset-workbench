@@ -178,4 +178,70 @@ test('输入的业务编号在工作台再次核对，同编号其它类型和�
   assert.equal(result.complete,false);
 });
 
+test('筛选候选协议时重新核对返回条目；未知资产类型不能证明整份清单', async () => {
+  const rows = [
+    {agreementId:'50001',sourceBmId:'20001',pixelIds:['30001']},
+    {agreementId:'50002',sourceBmId:'20003',pixelIds:['30001']},
+    {agreementId:'50003',sourceBmId:'20001',pixelIds:['30003']}
+  ];
+  const result = await readAssetList({kind:'agreements',context:B,
+    adapter:sample(() => page(rows,false,null)).adapter,filters:{sourceBmId:'20001',pixelId:'30001'}});
+  assert.deepEqual(result.items.map(item => item.agreementId),['50001']);
+  const exact = await readAssetList({kind:'agreements',context:B,
+    adapter:sample(() => page(rows,false,null)).adapter,filters:{agreementId:'50002'}});
+  assert.deepEqual(exact.items.map(item => item.agreementId),['50002']);
+  const unknown = await readAssetList({kind:'agreementAssets',context:B,filters:{agreementId:'50001'},
+    adapter:sample(() => ({agreementId:'50001',...page([{assetType:'unknown',businessId:'30001'}],false,null)})).adapter});
+  assert.equal(unknown.fullAgreement,false);
+});
 
+for (const [kind, known, unverified] of [
+  ['pixels', {businessId:'30001'}, {id:'OBJ1'}],
+  ['accounts', {businessId:'40001'}, {id:'C1_OBJ'}],
+  ['agreements', {agreementId:'50001'}, {id:'50001'}],
+  ['agreementAssets', {assetType:'pixel',businessId:'30001'}, {assetType:'unknown',businessId:'30001'}]
+]) {
+  test(kind + ' 跨页重复的已核实编号仅计一次，未核实条目逐行保留', async () => {
+    const mixed = kind === 'agreementAssets' ? [{assetType:'page',businessId:'30001'}] : [];
+    const { adapter } = sample(({cursor}) => ({
+      ...page([known, unverified, ...mixed], cursor === null, cursor === null ? 'second' : null),
+      agreementId:'50001'
+    }));
+    const result = await readAssetList({ kind, context:B, adapter,
+      filters: kind === 'agreementAssets' ? {agreementId:'50001'} : {} });
+    assert.equal(result.items.length, 3 + mixed.length);
+    assert.equal(result.items.filter(item => item.businessId === null || item.agreementId === null ||
+      item.assetType === null).length, 2);
+    assert.equal(result.complete,false);
+    assert.equal(result.pages.length,2);
+  });
+}
+
+for (const [filters, rows] of [
+  [{sourceBmId:'20001'}, [{agreementId:'50009'}, {agreementId:'50001',sourceBmId:'20001'}]],
+  [{pixelId:'30001'}, [{agreementId:'50009'}, {agreementId:'50001',pixelIds:['30001']}]],
+  [{pixelId:'30001'}, [{agreementId:'50009',pixelIds:[null]}, {agreementId:'50001',pixelIds:['30001']}]]
+]) {
+  test('协议筛选所需字段缺失时只列可核对的结果，并保留完整性未知 ' + JSON.stringify(rows[0]) + JSON.stringify(filters), async () => {
+    const { adapter } = sample(() => page(rows,false,null));
+    const result = await readAssetList({kind:'agreements',adapter,context:B,filters});
+    assert.deepEqual(result.items.map(i => i.agreementId),['50001']);
+    assert.equal(result.complete,false);
+    assert.match(result.message,/完整性未知.*筛选/);
+  });
+}
+
+test('协议内按类型筛选仅返回符合的资产，类型缺失时保留未知完整性', async () => {
+  const rows = [{assetType:'page',businessId:'60001'}, {assetType:'pixel',businessId:'30001'}];
+  const run = async () => readAssetList({kind:'agreementAssets',context:B,filters:{agreementId:'50001',assetType:'pixel'},
+    adapter:sample(() => ({...page(rows,false,null),agreementId:'50001'})).adapter});
+  const result = await run();
+  assert.deepEqual(result.items.map(i => i.businessId),['30001']);
+  assert.equal(result.complete,true);
+  assert.equal(result.fullAgreement,false);
+  rows.push({businessId:'30002'});
+  const unknown = await run();
+  assert.equal(unknown.complete,false);
+  assert.match(unknown.message,/完整性未知.*筛选/);
+  assert.deepEqual(unknown.items.map(i => i.businessId),['30001']);
+});

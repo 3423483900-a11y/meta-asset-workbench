@@ -1,4 +1,5 @@
 Status: ready-for-agent
+Resolution: completed
 Type: task
 Blocked by: 04
 
@@ -28,3 +29,5 @@ Blocked by: 04
 依据见[规格](../spec.md)、[术语表](../../../GLOSSARY.md)、[原型报告的四类列表对照](../prototype-contract-report.md)、[脱敏观察](../prototype-observations.json)、[ADR-0001](../../../docs/adr/0001-observation-and-replay.md)及[ADR-0002](../../../docs/adr/0002-operation-identifiers.md)。
 
 ## Comments
+
+2026-11-27 已完成。双审查修正缺少定位字段、未知类型及跨页重叠的判定。全套 71 项测试通过；Chrome 157 用 A/B 按业务编号查找跨页资产通过，外部请求与脚本错误均为 0。复验命令为 node qa/chrome-lookup.mjs。

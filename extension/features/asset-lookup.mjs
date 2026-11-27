@@ -19,9 +19,6 @@ function showScope(host, context, kind, businessId) {
 }
 
 function assetTable(result) {
-  if (!result.items.length) {
-    return el('p', { class: 'flow-empty' }, result.complete ? '当前范围没有匹配的资产' : '暂未取得可显示的资产');
-  }
   const rows = result.items.map(item => el('tr', {},
     el('td', {}, kindNames[result.scope.kind]),
     el('td', {}, item.name || '名称未提供'),
@@ -31,13 +28,13 @@ function assetTable(result) {
     el('tbody', {}, rows));
 }
 
-function readEvidence({ pages, reason }) {
+function readEvidence({ pages, reason, complete }) {
   const entries = pages.map(({ hasNextPage, endCursor }, index) => {
     const flag = hasNextPage === true ? '有下一页' : hasNextPage === false ? '明确末页' : '分页标记未知';
     const cursor = typeof endCursor === 'string' && endCursor.trim() ? '游标可见' : '无可用游标';
     return el('li', {}, '第 ' + (index + 1) + ' 页 · ' + flag + ' · ' + cursor);
   });
-  const summary = '已读取 ' + pages.length + ' 页 · ' + reason;
+  const summary = '已读取 ' + pages.length + ' 页' + (complete ? ' · ' + reason : '');
   return entries.length
     ? el('details', {}, el('summary', {}, summary), el('ul', {}, entries))
     : el('p', {}, summary);
@@ -55,11 +52,12 @@ function mount({ root, adapter, context, signal, sessionSignal }) {
     el('button', { id: 'lookup-search', class: 'flow-primary', type: 'submit' }, '查找'));
   const scope = el('dl', { id: 'lookup-scope' });
   const status = el('p', { id: 'lookup-status', role: 'status' });
-  const results = el('div', { id: 'lookup-results', class: 'flow-table-scroll' });
+  const rows = el('div', { class: 'flow-table-scroll' });
+  const results = el('div', { id: 'lookup-results' }, status, rows);
   const evidence = el('div', { id: 'lookup-evidence', class: 'flow-hint' });
   root.replaceChildren(
     el('section', { class: 'flow-panel' }, el('h2', {}, '查找范围'), form, scope),
-    el('section', { class: 'flow-panel' }, el('h2', {}, '查找结果'), status, results, evidence));
+    el('section', { class: 'flow-panel' }, el('h2', {}, '查找结果'), results, evidence));
 
   let active, timer;
   function cancel() {
@@ -76,14 +74,14 @@ function mount({ root, adapter, context, signal, sessionSignal }) {
     const filters = businessId ? { businessId } : {};
     showScope(scope, context, selected, businessId);
     status.textContent = '正在读取' + kindNames[selected] + '列表…';
-    results.replaceChildren();
+    rows.replaceChildren();
     evidence.replaceChildren();
 
     async function read() {
       const result = await readAssetList({ adapter, context, kind: selected, filters, signal: query.signal });
       if (query.signal.aborted) return;
       status.textContent = result.message;
-      results.replaceChildren(assetTable(result));
+      if (result.items.length) rows.replaceChildren(assetTable(result));
       evidence.replaceChildren(readEvidence(result));
     }
     if (typing) timer = setTimeout(read, 250);
