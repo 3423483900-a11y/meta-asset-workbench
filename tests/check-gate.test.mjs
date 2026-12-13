@@ -6,10 +6,15 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   CHROME_QA_SCRIPTS,
+  CONTROLLED_SECRET_TEST_RULES,
+  DEFAULT_MAX_TEXT_SCAN_BYTES,
+  EXCLUDED_SCAN_DIRS,
+  formatStaticStage,
   parseArgs,
   runStaticChecks,
   scanChromeQaDrift,
   scanContractDrift,
+  scanForbiddenAndPackage,
   scanHardcodedDocIds,
   scanIssueCommentsIntegrity,
   scanSecretLeaks
@@ -94,10 +99,16 @@ test('实仓静态门禁自检全部通过且对既有脱敏夹具零误报', as
   const result = await runStaticChecks(REPO_ROOT);
   assert.equal(result.ok, true, `预期实仓静态门禁通过，实际发现问题：${JSON.stringify(result.findings)}`);
   assert.equal(result.findings.length, 0);
+  assert.equal(result.skipped.length, 0);
+  assert.equal(result.results.packageAndArtifacts.ok, true);
   assert.equal(CHROME_QA_SCRIPTS.length, 9);
   assert.equal(CHROME_QA_SCRIPTS.includes('qa/chrome-bm.mjs'), true);
   assert.equal(CHROME_QA_SCRIPTS.includes('qa/chrome-page.mjs'), true);
   assert.equal(CHROME_QA_SCRIPTS.includes('qa/chrome-bm-add-page.mjs'), true);
+  assert.equal(EXCLUDED_SCAN_DIRS.has('.git'), true);
+  assert.equal(EXCLUDED_SCAN_DIRS.has('node_modules'), true);
+  assert.equal(EXCLUDED_SCAN_DIRS.has('ui-src/node_modules'), true);
+  assert.ok(DEFAULT_MAX_TEXT_SCAN_BYTES >= 5 * 1024 * 1024);
 });
 
 test('命令行参数解析支持默认全量、--static-only、--unit-only、--help 及非法参数拦截', () => {
@@ -270,6 +281,12 @@ test('脱敏泄漏扫描拦阻真实 Cookie、Access Token、#PWD_BROWSER 及 Be
       const joinedDetails = res.findings.map(f => f.detail).join('\n');
       assert.equal(joinedDetails.includes(fakeTokenValue), false);
       assert.equal(joinedDetails.includes(fakeBearerToken), false);
+      // OPT-001：诊断只留文件、行、规则名与静态说明，严禁回显任何匹配值前缀或片段
+      assert.equal(joinedDetails.includes('10001234'), false);
+      assert.equal(joinedDetails.includes('42%3A'), false);
+      assert.equal(joinedDetails.includes(fakeTokenValue.slice(0, 6)), false);
+      assert.equal(joinedDetails.includes('1733000000'), false);
+      assert.equal(joinedDetails.includes(fakeBearerToken.slice(0, 4)), false);
     }
   );
 });
@@ -303,6 +320,8 @@ test('脱敏泄漏扫描拦阻真实长度 2FA encrypted_context / shared_prefs_
       const joinedDetails = res.findings.map(f => f.detail).join('\n');
       assert.equal(joinedDetails.includes(fakeEncryptedCtx), false);
       assert.equal(joinedDetails.includes(fakeSharedPrefs), false);
+      assert.equal(joinedDetails.includes(fakeEncryptedCtx.slice(0, 6)), false);
+      assert.equal(joinedDetails.includes(fakeSharedPrefs.slice(0, 6)), false);
     }
   );
 
@@ -434,6 +453,271 @@ test('契约漂移扫描拦截 HANDOFF-V2-ARCHITECTURE.md 中的读/写/BM 操�
       const docFindings = driftRes.findings.filter(f => f.rule === 'contract-doc-count-drift');
       assert.equal(docFindings.length, 3);
       assert.equal(docFindings.every(f => f.file === 'docs/HANDOFF-V2-ARCHITECTURE.md' && f.line === 1), true);
+    }
+  );
+});
+
+test('OPT-001：全目录枚举覆盖根文件/extension/ui-src/tests/qa/docs/scripts/.scratch，精确排除依赖与 Git 内部，且不回显值前缀', async () => {
+  const fakeToken = 'EAA' + 'Z9876543210zyxwvutsrqponmlkjihgfedcbaABCD5678';
+  const fakeDtsg = 'fb_' + 'dtsg=NAfy6O3TK-WxNCNaoN45q_NkPigmUe0fFnKfGD';
+
+  await withTempFixture(
+    async dir => {
+      // 各业务与工程目录分别写入假数据，均应被命中
+      await writeFixtureFile(dir, 'root-leak.txt', `token=${fakeToken}\n`);
+      await writeFixtureFile(dir, 'extension/leak.mjs', `const t = '${fakeToken}';\n`);
+      await writeFixtureFile(dir, 'extension/ui-dist/workbench.js', `const b = '${fakeToken}';\n`);
+      await writeFixtureFile(dir, 'ui-src/src/leak.ts', `export const x = '${fakeDtsg}';\n`);
+      await writeFixtureFile(dir, 'tests/uncontrolled-leak.test.mjs', `const t = '${fakeToken}';\n`);
+      await writeFixtureFile(dir, 'qa/leak.mjs', `const t = '${fakeToken}';\n`);
+      await writeFixtureFile(dir, 'docs/leak.md', `sample ${fakeToken}\n`);
+      await writeFixtureFile(dir, 'scripts/leak.mjs', `const t = '${fakeToken}';\n`);
+      await writeFixtureFile(dir, '.scratch/leak.md', `${fakeDtsg}\n`);
+
+      // 精确排除的依赖与 Git 内部目录应跳过
+      await writeFixtureFile(dir, '.git/config-leak', `token=${fakeToken}\n`);
+      await writeFixtureFile(dir, '.worktrees/wt1/leak.txt', `token=${fakeToken}\n`);
+      await writeFixtureFile(dir, 'node_modules/pkg/index.js', `const t = '${fakeToken}';\n`);
+      await writeFixtureFile(dir, 'ui-src/node_modules/pkg/index.js', `const t = '${fakeToken}';\n`);
+
+      // 非精确排除路径（如 extension/node_modules）仍必须被扫描命中
+      await writeFixtureFile(dir, 'extension/node_modules/evil/index.js', `const t = '${fakeToken}';\n`);
+    },
+    async dir => {
+      const res = await scanSecretLeaks(dir);
+      assert.equal(res.ok, false);
+      const hitFiles = new Set(res.findings.map(f => f.file));
+
+      for (const expected of [
+        'root-leak.txt',
+        'extension/leak.mjs',
+        'extension/ui-dist/workbench.js',
+        'ui-src/src/leak.ts',
+        'tests/uncontrolled-leak.test.mjs',
+        'qa/leak.mjs',
+        'docs/leak.md',
+        'scripts/leak.mjs',
+        '.scratch/leak.md',
+        'extension/node_modules/evil/index.js'
+      ]) {
+        assert.equal(hitFiles.has(expected), true, `预期目录文件被命中：${expected}`);
+      }
+
+      for (const excluded of [
+        '.git/config-leak',
+        '.worktrees/wt1/leak.txt',
+        'node_modules/pkg/index.js',
+        'ui-src/node_modules/pkg/index.js'
+      ]) {
+        assert.equal(hitFiles.has(excluded), false, `预期精确排除路径不命中：${excluded}`);
+      }
+
+      const formatted = formatStaticStage('全仓脱敏泄漏扫描', res);
+      const allOutput = [formatted.header, ...formatted.findingLines].join('\n');
+      assert.equal(allOutput.includes(fakeToken.slice(0, 6)), false);
+      assert.equal(allOutput.includes('NAfy6O'), false);
+    }
+  );
+});
+
+test('OPT-001：受控测试仅放行声明规则，同一文件内出现未授权敏感凭证仍阻断', async () => {
+  const controlledFile = 'tests/page-transport-and-crypto.test.mjs';
+  assert.equal(CONTROLLED_SECRET_TEST_RULES.get(controlledFile)?.has('secret-pwd-browser-envelope'), true);
+  const fakePwd = '#PWD_' + 'BROWSER:5:1733000000:AbCdEf1234567890';
+  const fakeToken = 'EAA' + 'B0123456789abcdefghijklmnopqrstuvwxyzEFGH9999';
+
+  await withTempFixture(
+    async dir => {
+      await writeFixtureFile(dir, controlledFile, `const expected = '${fakePwd}';\n`);
+    },
+    async dir => {
+      const okRes = await scanSecretLeaks(dir);
+      assert.equal(okRes.ok, true, `受控测试命中的授权规则应放行，实际 findings=${JSON.stringify(okRes.findings)}`);
+
+      await writeFixtureFile(dir, controlledFile, `const expected = '${fakePwd}';\nconst bad = '${fakeToken}';\n`);
+      const badRes = await scanSecretLeaks(dir);
+      assert.equal(badRes.ok, false);
+      assert.equal(badRes.findings.length, 1);
+      assert.equal(badRes.findings[0].file, controlledFile);
+      assert.equal(badRes.findings[0].line, 2);
+      assert.equal(badRes.findings[0].rule, 'secret-meta-access-token');
+      assert.equal(badRes.findings[0].detail.includes(fakeToken.slice(0, 6)), false);
+    }
+  );
+});
+
+test('OPT-001：大文本跳过须有显式结构化与终端报告，大二进制不误报为大文本跳过', async () => {
+  const largeText = 'safe line content\n'.repeat(40); // > 256 bytes
+  const largeBinary = Buffer.concat([Buffer.from('PNG\0header'), Buffer.alloc(400, 0x41)]);
+
+  await withTempFixture(
+    async dir => {
+      await writeFixtureFile(dir, 'docs/large-notes.txt', largeText);
+      await writeFixtureFile(dir, 'extension/ui-dist/huge-bundle.js', largeText);
+      await writeFixtureFile(dir, 'docs/large-blob.dat', largeBinary);
+    },
+    async dir => {
+      const secretRes = await scanSecretLeaks(dir, { maxFileBytes: 256 });
+      assert.equal(secretRes.ok, true);
+      const skippedFiles = new Set(secretRes.skipped.map(item => item.file));
+      assert.equal(skippedFiles.has('docs/large-notes.txt'), true);
+      assert.equal(skippedFiles.has('extension/ui-dist/huge-bundle.js'), true);
+      assert.equal(skippedFiles.has('docs/large-blob.dat'), false);
+
+      const formatted = formatStaticStage('全仓脱敏泄漏扫描', secretRes);
+      assert.match(formatted.header, /skipped: 2/);
+      assert.equal(formatted.skippedLines.some(line => line.includes('[SKIP] docs/large-notes.txt') && line.includes('> 256 bytes')), true);
+      assert.equal(formatted.skippedLines.some(line => line.includes('safe line content')), false);
+
+      const pkgRes = await scanForbiddenAndPackage(dir, { maxFileBytes: 256 });
+      assert.equal(pkgRes.skipped.some(item => item.file === 'extension/ui-dist/huge-bundle.js' && item.reason === 'artifact-exceeds-limit'), true);
+    }
+  );
+});
+
+test('OPT-001：独立禁入文件、打包清单与产物可提取文本/远程资源检查拦截违规并放行合法产物', async () => {
+  const fakeToken = 'EAA' + 'G9999999999abcdefghijklmnopqrstuvwxyzWXYZ0001';
+
+  // 1. 合法打包夹具（含 CSS 注释 URL、内联 SVG data URI、.env.example）应全部通过
+  await withTempFixture(
+    async dir => {
+      await writeFixtureFile(dir, '.env.example', 'SAMPLE_KEY=placeholder\n');
+      await writeFixtureFile(
+        dir,
+        'extension/manifest.json',
+        JSON.stringify({
+          manifest_version: 3,
+          name: 'Test',
+          version: '1.0.0',
+          icons: { '16': 'icons/16.png' },
+          background: { service_worker: 'background.mjs', type: 'module' }
+        })
+      );
+      await writeFixtureFile(dir, 'extension/background.mjs', 'export {};\n');
+      await writeFixtureFile(dir, 'extension/icons/16.png', Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]));
+      await writeFixtureFile(
+        dir,
+        'extension/workbench.html',
+        [
+          '<!doctype html>',
+          '<link rel="stylesheet" href="ui-dist/workbench.css">',
+          '<script type="module" src="ui-dist/workbench.js"></script>'
+        ].join('\n')
+      );
+      await writeFixtureFile(
+        dir,
+        'extension/ui-dist/workbench.css',
+        [
+          '/*! tailwindcss v4 | https://tailwindcss.com */',
+          '.icon { background: url("data:image/svg+xml,<svg xmlns=\'http://www.w3.org/2000/svg\'></svg>"); }'
+        ].join('\n')
+      );
+      await writeFixtureFile(
+        dir,
+        'extension/ui-dist/workbench.js',
+        'const ns = "http://www.w3.org/2000/svg"; const help = "https://business.facebook.com/settings";\n'
+      );
+      await writeFixtureFile(
+        dir,
+        'extension/features/registry.json',
+        JSON.stringify([{ module: './bm.mjs', contracts: './bm.contracts.json' }])
+      );
+      await writeFixtureFile(dir, 'extension/features/bm.mjs', 'export default {};\n');
+      await writeFixtureFile(dir, 'extension/features/bm.contracts.json', '{}\n');
+    },
+    async dir => {
+      const okRes = await scanForbiddenAndPackage(dir);
+      assert.equal(okRes.ok, true, `合法打包夹具应通过，实际 findings=${JSON.stringify(okRes.findings)}`);
+      assert.equal(okRes.findings.length, 0);
+    }
+  );
+
+  // 2. 禁入文件、清单缺件、内联脚本、产物敏感可提取文本（文本+二进制）与远程资源全部拦阻
+  await withTempFixture(
+    async dir => {
+      await writeFixtureFile(dir, 'capture.har', '{}');
+      await writeFixtureFile(dir, 'System.Collections.Specialized.OrderedDictionary', '{}');
+      await writeFixtureFile(dir, '.env', 'SECRET=1\n');
+      await writeFixtureFile(dir, 'ui-src/.env.local', 'SECRET=2\n');
+      await writeFixtureFile(dir, 'scripts/private.pem', '-----BEGIN KEY-----\n');
+      await writeFixtureFile(dir, 'extension/ui-dist/workbench.js.map', '{}');
+      await writeFixtureFile(
+        dir,
+        'extension/manifest.json',
+        JSON.stringify({
+          manifest_version: 3,
+          icons: { '16': 'icons/missing.png' },
+          background: { service_worker: 'missing-bg.mjs' }
+        })
+      );
+      await writeFixtureFile(
+        dir,
+        'extension/workbench.html',
+        [
+          '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter">',
+          '<script src="ui-dist/missing.js"></script>',
+          '<script>console.log("inline")</script>'
+        ].join('\n')
+      );
+      await writeFixtureFile(
+        dir,
+        'extension/ui-dist/workbench.css',
+        '@import url("https://cdn.example.com/font.css");\n.a { background: url(https://cdn.example.com/bg.png); }\n'
+      );
+      await writeFixtureFile(
+        dir,
+        'extension/ui-dist/workbench.js',
+        [
+          `const leaked = "${fakeToken}";`,
+          'const cdn = "https://cdn.jsdelivr.net/npm/lib/index.js";',
+          'fetch("https://telemetry.example.com/ping");'
+        ].join('\n')
+      );
+      await writeFixtureFile(
+        dir,
+        'extension/ui-dist/icon.png',
+        Buffer.concat([
+          Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00]),
+          Buffer.from(`embedded ${fakeToken} and https://unpkg.com/evil/index.js`)
+        ])
+      );
+      await writeFixtureFile(
+        dir,
+        'extension/features/registry.json',
+        JSON.stringify([{ module: './missing.mjs', contracts: './missing.json' }])
+      );
+    },
+    async dir => {
+      const badRes = await scanForbiddenAndPackage(dir);
+      assert.equal(badRes.ok, false);
+      const rules = new Set(badRes.findings.map(f => f.rule));
+
+      for (const expectedRule of [
+        'forbidden-file-har',
+        'forbidden-file-capture-dump',
+        'forbidden-file-env',
+        'forbidden-file-private-key',
+        'package-forbidden-extension-file',
+        'package-manifest-missing-asset',
+        'package-html-missing-asset',
+        'package-registry-missing-asset',
+        'artifact-inline-script',
+        'artifact-remote-resource',
+        'artifact-secret-meta-access-token'
+      ]) {
+        assert.equal(rules.has(expectedRule), true, `预期命中规则 ${expectedRule}，实际规则：${[...rules].join(', ')}`);
+      }
+
+      // 确认二进制产物可提取文本也同时命中敏感凭证与远程资源
+      const binFindings = badRes.findings.filter(f => f.file === 'extension/ui-dist/icon.png');
+      assert.equal(binFindings.some(f => f.rule === 'artifact-secret-meta-access-token'), true);
+      assert.equal(binFindings.some(f => f.rule === 'artifact-remote-resource'), true);
+
+      // 确认所有诊断 detail 不回显匹配值或 URL 片段
+      const allDetails = badRes.findings.map(f => f.detail).join('\n');
+      assert.equal(allDetails.includes(fakeToken.slice(0, 6)), false);
+      assert.equal(allDetails.includes('cdn.jsdelivr.net'), false);
+      assert.equal(allDetails.includes('fonts.googleapis.com'), false);
     }
   );
 });

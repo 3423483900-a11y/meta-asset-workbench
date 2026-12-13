@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { readdir, readFile } from 'node:fs/promises';
+import { open, readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
@@ -19,13 +19,46 @@ export const CHROME_QA_SCRIPTS = [
 
 export const CHROME_QA_HELPER_FILES = new Set(['qa/chrome-driver.mjs']);
 
-const BINARY_EXTENSIONS = new Set([
-  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.bmp',
-  '.woff', '.woff2', '.ttf', '.eot',
-  '.pdf', '.zip', '.gz', '.7z', '.exe', '.dll', '.bin'
+export const DEFAULT_MAX_TEXT_SCAN_BYTES = 5 * 1024 * 1024;
+
+export const EXCLUDED_SCAN_DIRS = new Set([
+  '.git',
+  '.worktrees',
+  'node_modules',
+  'ui-src/node_modules'
 ]);
 
-const SECRET_SCAN_ROOTS = ['extension', 'docs', 'scripts', '.scratch'];
+export const CONTROLLED_SECRET_TEST_RULES = new Map([
+  ['tests/page-live-unlock-contracts.test.mjs', new Set(['secret-pwd-browser-envelope'])],
+  ['tests/page-transport-and-crypto.test.mjs', new Set(['secret-pwd-browser-envelope'])],
+  ['tests/page-workbench.test.mjs', new Set(['secret-cookie-xs'])],
+  [
+    'tests/session-diagnostics.test.mjs',
+    new Set(['secret-cookie-c-user', 'secret-cookie-xs', 'secret-pwd-browser-envelope'])
+  ],
+  ['tests/wave6-code-review-fixes.test.mjs', new Set(['secret-pwd-browser-envelope'])],
+  ['tests/wave8-live-protocol-fixes.test.mjs', new Set(['secret-cookie-c-user', 'secret-cookie-xs'])]
+]);
+
+const BINARY_EXTENSIONS = new Set([
+  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.bmp',
+  '.woff', '.woff2', '.ttf', '.eot', '.otf', '.wasm',
+  '.pdf', '.zip', '.gz', '.7z', '.tar', '.exe', '.dll', '.bin'
+]);
+
+const SAFE_ENV_TEMPLATE_NAMES = new Set([
+  '.env.example',
+  '.env.sample',
+  '.env.template'
+]);
+
+const FORBIDDEN_KEY_EXTENSIONS = new Set(['.pem', '.key', '.p12', '.pfx', '.jks']);
+const FORBIDDEN_KEY_BASENAMES = new Set(['id_rsa', 'id_ed25519', 'id_ecdsa']);
+
+const EXTENSION_FORBIDDEN_EXTENSIONS = new Set([
+  '.map', '.ts', '.tsx', '.bak', '.orig', '.tmp', '.log', '.zip', '.tar', '.gz', '.7z'
+]);
+const EXTENSION_FORBIDDEN_BASENAMES = new Set(['.ds_store', 'thumbs.db']);
 
 export function parseArgs(argv) {
   let mode = 'full';
@@ -380,93 +413,530 @@ function isAllowedPlaceholder(value) {
   return false;
 }
 
-function redactSecret(value, prefixLen = 4) {
-  const str = String(value);
-  if (str.length <= prefixLen) return '[REDACTED]';
-  return `${str.slice(0, prefixLen)}...[REDACTED]`;
+const SECRET_RULES = [
+  {
+    name: 'secret-cookie-c-user',
+    regex: /\bc_user\s*=\s*(\d+)\b/gi,
+    check: match => !isAllowedPlaceholder(match[1]),
+    detail: '检测到疑似真实 c_user Cookie'
+  },
+  {
+    name: 'secret-cookie-xs',
+    regex: /\bxs=([A-Za-z0-9%_.:-]{6,})/g,
+    check: match => !isAllowedPlaceholder(match[1]),
+    detail: '检测到疑似真实 xs Cookie'
+  },
+  {
+    name: 'secret-meta-access-token',
+    regex: /\bEAA[A-Za-z0-9_-]{40,}\b/g,
+    check: match => !isAllowedPlaceholder(match[0]),
+    detail: '检测到疑似真实 Meta Access Token'
+  },
+  {
+    name: 'secret-meta-fb-dtsg',
+    regex: /\bfb_dtsg\s*=\s*(NA[A-Za-z0-9%_.:-]{20,})/g,
+    check: match => !isAllowedPlaceholder(match[1]),
+    detail: '检测到疑似真实 Meta fb_dtsg 会话令牌'
+  },
+  {
+    name: 'secret-pwd-browser-envelope',
+    regex: /#PWD_BROWSER:\d+:\d+:/g,
+    check: () => true,
+    detail: '检测到 #PWD_BROWSER 密码信封特征'
+  },
+  {
+    name: 'secret-auth-bearer-header',
+    regex: /Authorization\s*:\s*Bearer\s+([A-Za-z0-9._-]{20,})/gi,
+    check: match => !isAllowedPlaceholder(match[1]),
+    detail: '检测到疑似真实 Authorization Bearer 凭证'
+  },
+  {
+    name: 'secret-two-step-encrypted-context',
+    regex: /(?:\\?["'])?(?:encrypted_context|encryptedContext)(?:\\?["'])?\s*[:=]\s*\\?["']([A-Za-z0-9+/=_-]{40,})\\?["']/g,
+    check: match => !isAllowedPlaceholder(match[1]),
+    detail: '检测到疑似真实 2FA encrypted_context 载荷'
+  },
+  {
+    name: 'secret-two-step-shared-prefs',
+    regex: /(?:\\?["'])?shared_prefs_data(?:\\?["'])?\s*[:=]\s*\\?["']([A-Za-z0-9+/=_-]{40,})\\?["']/g,
+    check: match => !isAllowedPlaceholder(match[1]),
+    detail: '检测到疑似真实 2FA shared_prefs_data 载荷'
+  }
+];
+
+async function walkReleaseFiles(rootDir, { excludedDirs = EXCLUDED_SCAN_DIRS } = {}) {
+  const out = [];
+  if (!existsSync(rootDir)) return out;
+
+  async function visit(currentDir) {
+    const entries = await readdir(currentDir, { withFileTypes: true });
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      const fullPath = path.join(currentDir, entry.name);
+      const relPath = toPosixRelative(rootDir, fullPath);
+      if (entry.isDirectory()) {
+        if (excludedDirs.has(relPath)) continue;
+        await visit(fullPath);
+      } else if (entry.isFile()) {
+        out.push({ fullPath, relPath, name: entry.name });
+      }
+    }
+  }
+
+  await visit(rootDir);
+  return out;
 }
 
-export async function scanSecretLeaks(rootDir) {
-  const findings = [];
-  const rules = [
-    {
-      name: 'secret-cookie-c-user',
-      regex: /\bc_user\s*=\s*(\d+)\b/gi,
-      check: match => !isAllowedPlaceholder(match[1]),
-      describe: match => `检测到疑似真实 c_user Cookie (${redactSecret(match[0], 11)})`
-    },
-    {
-      name: 'secret-cookie-xs',
-      regex: /\bxs=([A-Za-z0-9%_.:-]{6,})/g,
-      check: match => !isAllowedPlaceholder(match[1]),
-      describe: match => `检测到疑似真实 xs Cookie (${redactSecret(match[0], 6)})`
-    },
-    {
-      name: 'secret-meta-access-token',
-      regex: /\bEAA[A-Za-z0-9_-]{40,}\b/g,
-      check: match => !isAllowedPlaceholder(match[0]),
-      describe: match => `检测到疑似真实 Meta Access Token (${redactSecret(match[0], 6)})`
-    },
-    {
-      name: 'secret-pwd-browser-envelope',
-      regex: /#PWD_BROWSER:\d+:\d+:/g,
-      check: () => true,
-      describe: match => `检测到 #PWD_BROWSER 密码信封特征 (${match[0]}[REDACTED])`
-    },
-    {
-      name: 'secret-auth-bearer-header',
-      regex: /Authorization\s*:\s*Bearer\s+([A-Za-z0-9._-]{20,})/gi,
-      check: match => !isAllowedPlaceholder(match[1]),
-      describe: match => `检测到疑似真实 Authorization Bearer 凭证 (Bearer ${redactSecret(match[1], 4)})`
-    },
-    {
-      name: 'secret-two-step-encrypted-context',
-      regex: /(?:\\?["'])?(?:encrypted_context|encryptedContext)(?:\\?["'])?\s*[:=]\s*\\?["']([A-Za-z0-9+/=_-]{40,})\\?["']/g,
-      check: match => !isAllowedPlaceholder(match[1]),
-      describe: match => `检测到疑似真实 2FA encrypted_context 载荷 (${redactSecret(match[1], 6)})`
-    },
-    {
-      name: 'secret-two-step-shared-prefs',
-      regex: /(?:\\?["'])?shared_prefs_data(?:\\?["'])?\s*[:=]\s*\\?["']([A-Za-z0-9+/=_-]{40,})\\?["']/g,
-      check: match => !isAllowedPlaceholder(match[1]),
-      describe: match => `检测到疑似真实 2FA shared_prefs_data 载荷 (${redactSecret(match[1], 6)})`
+async function hasNulInHead(filePath, sampleBytes = 8192) {
+  let handle;
+  try {
+    handle = await open(filePath, 'r');
+    const buf = Buffer.allocUnsafe(sampleBytes);
+    const { bytesRead } = await handle.read(buf, 0, sampleBytes, 0);
+    return buf.subarray(0, bytesRead).includes(0);
+  } finally {
+    await handle?.close();
+  }
+}
+
+async function readTextForScan(filePath, maxFileBytes) {
+  const ext = path.extname(filePath).toLowerCase();
+  const fileStat = await stat(filePath);
+  if (BINARY_EXTENSIONS.has(ext)) {
+    return { kind: 'binary', bytes: fileStat.size };
+  }
+  if (fileStat.size > maxFileBytes) {
+    if (await hasNulInHead(filePath)) {
+      return { kind: 'binary', bytes: fileStat.size };
     }
-  ];
+    return { kind: 'skipped-large-text', bytes: fileStat.size, limitBytes: maxFileBytes };
+  }
+  const rawBuffer = await readFile(filePath);
+  if (rawBuffer.includes(0)) {
+    return { kind: 'binary', bytes: rawBuffer.length };
+  }
+  return { kind: 'text', text: rawBuffer.toString('utf8'), bytes: rawBuffer.length };
+}
 
-  for (const rootName of SECRET_SCAN_ROOTS) {
-    const scanDir = path.join(rootDir, rootName);
-    const files = await walkFiles(scanDir, (_full, name) => {
-      const ext = path.extname(name).toLowerCase();
-      return !BINARY_EXTENSIONS.has(ext);
-    });
+function scanTextLinesWithSecretRules(relPath, text, { allowedRules = null, rulePrefix = '' } = {}) {
+  const findings = [];
+  const lines = text.split(/\r?\n/);
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index];
+    for (const rule of SECRET_RULES) {
+      if (allowedRules && allowedRules.has(rule.name)) continue;
+      rule.regex.lastIndex = 0;
+      let match;
+      while ((match = rule.regex.exec(line)) !== null) {
+        if (!rule.check(match)) continue;
+        findings.push({
+          file: relPath,
+          line: index + 1,
+          rule: `${rulePrefix}${rule.name}`,
+          detail: rulePrefix ? `构建产物可提取文本：${rule.detail}` : rule.detail
+        });
+      }
+    }
+  }
+  return findings;
+}
 
-    for (const filePath of files) {
-      const rawBuffer = await readFile(filePath);
-      if (rawBuffer.includes(0)) continue;
+export async function scanSecretLeaks(
+  rootDir,
+  {
+    maxFileBytes = DEFAULT_MAX_TEXT_SCAN_BYTES,
+    excludedDirs = EXCLUDED_SCAN_DIRS,
+    controlledTestRules = CONTROLLED_SECRET_TEST_RULES
+  } = {}
+) {
+  const findings = [];
+  const skipped = [];
+  const files = await walkReleaseFiles(rootDir, { excludedDirs });
 
-      const relPath = toPosixRelative(rootDir, filePath);
-      const lines = rawBuffer.toString('utf8').split(/\r?\n/);
+  for (const { fullPath, relPath } of files) {
+    const inspected = await readTextForScan(fullPath, maxFileBytes);
+    if (inspected.kind === 'skipped-large-text') {
+      skipped.push({
+        file: relPath,
+        bytes: inspected.bytes,
+        limitBytes: inspected.limitBytes,
+        reason: 'large-text-exceeds-limit'
+      });
+      continue;
+    }
+    if (inspected.kind !== 'text') continue;
 
-      for (let index = 0; index < lines.length; index++) {
-        const line = lines[index];
-        for (const rule of rules) {
-          rule.regex.lastIndex = 0;
-          let match;
-          while ((match = rule.regex.exec(line)) !== null) {
-            if (!rule.check(match)) continue;
-            findings.push({
-              file: relPath,
-              line: index + 1,
-              rule: rule.name,
-              detail: rule.describe(match)
-            });
-          }
+    const allowedRules = controlledTestRules.get(relPath) ?? null;
+    findings.push(...scanTextLinesWithSecretRules(relPath, inspected.text, { allowedRules }));
+  }
+
+  return { ok: findings.length === 0, findings, skipped };
+}
+
+function maskCssBlockCommentsPreserveLines(source) {
+  return source.replace(/\/\*[\s\S]*?\*\//g, block => block.replace(/[^\r\n]/g, ' '));
+}
+
+function extractPrintableAsciiStrings(buffer, minLength = 16) {
+  const strings = [];
+  let start = -1;
+  for (let i = 0; i < buffer.length; i++) {
+    const byte = buffer[i];
+    const isPrintable = byte >= 0x20 && byte <= 0x7e;
+    if (isPrintable) {
+      if (start === -1) start = i;
+    } else if (start !== -1) {
+      if (i - start >= minLength) {
+        strings.push(buffer.subarray(start, i).toString('ascii'));
+      }
+      start = -1;
+    }
+  }
+  if (start !== -1 && buffer.length - start >= minLength) {
+    strings.push(buffer.subarray(start).toString('ascii'));
+  }
+  return strings;
+}
+
+function resolveSafeLocalPath(baseDir, rawRef) {
+  if (typeof rawRef !== 'string') return { ok: false, reason: 'invalid' };
+  const trimmed = rawRef.trim();
+  if (!trimmed) return { ok: false, reason: 'empty' };
+  if (/^(?:https?:|\/\/|data:|blob:|javascript:)/i.test(trimmed)) {
+    return { ok: false, reason: 'remote-or-scheme' };
+  }
+  const cleanRef = trimmed.split(/[?#]/)[0];
+  if (!cleanRef || cleanRef.startsWith('/') || path.isAbsolute(cleanRef)) {
+    return { ok: false, reason: 'absolute-path' };
+  }
+  const resolvedBase = path.resolve(baseDir);
+  const resolvedTarget = path.resolve(resolvedBase, cleanRef);
+  const relative = path.relative(resolvedBase, resolvedTarget);
+  if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
+    return { ok: false, reason: 'traversal' };
+  }
+  return { ok: true, fullPath: resolvedTarget, relative };
+}
+
+const REMOTE_ASSET_JS_PATTERNS = [
+  /https?:\/\/(?!www\.w3\.org\/)[^\s"'`<>()\\]+\.(?:js|mjs|cjs|css|woff2?|ttf|otf|eot|png|jpe?g|webp|gif|svg|ico|wasm)(?:[?#][^\s"'`<>()\\]*)?/gi,
+  /https?:\/\/(?:fonts\.googleapis\.com|fonts\.gstatic\.com|cdn\.jsdelivr\.net|unpkg\.com|cdnjs\.cloudflare\.com|esm\.sh|cdn\.tailwindcss\.com|ajax\.googleapis\.com|www\.googletagmanager\.com|www\.google-analytics\.com|browser\.sentry-cdn\.com|ingest\.sentry\.io)(?:\/|\b)/gi,
+  /\bimport\s*\(\s*['"`]\s*(?:https?:|\/\/)/gi,
+  /\b(?:fetch|sendBeacon|EventSource|WebSocket)\s*\(\s*['"`]\s*(?:https?:|wss?:|\/\/)/gi,
+  /\burl\s*\(\s*['"`]?\s*(?:https?:|\/\/)/gi,
+  /@import\s+(?:url\s*\(\s*)?['"`]?\s*(?:https?:|\/\/)/gi
+];
+
+function scanArtifactRemoteResources(relPath, ext, text) {
+  const findings = [];
+  if (ext === '.html' || ext === '.htm') {
+    const lines = text.split(/\r?\n/);
+    const remoteTagAttrRegex = /<(?:script|link|img|iframe|source|audio|video)\b[^>]*\b(?:src|href)\s*=\s*['"]\s*(?:https?:|\/\/)/gi;
+    for (let index = 0; index < lines.length; index++) {
+      remoteTagAttrRegex.lastIndex = 0;
+      if (remoteTagAttrRegex.test(lines[index])) {
+        findings.push({
+          file: relPath,
+          line: index + 1,
+          rule: 'artifact-remote-resource',
+          detail: 'HTML 产物包含远程外部资源引用'
+        });
+      }
+    }
+    return findings;
+  }
+
+  if (ext === '.css') {
+    const masked = maskCssBlockCommentsPreserveLines(text);
+    const lines = masked.split(/\r?\n/);
+    const cssRemoteRegex = /@import\s+(?:url\s*\(\s*)?['"]?\s*(?:https?:|\/\/)|\burl\s*\(\s*['"]?\s*(?:https?:|\/\/)/gi;
+    for (let index = 0; index < lines.length; index++) {
+      cssRemoteRegex.lastIndex = 0;
+      if (cssRemoteRegex.test(lines[index])) {
+        findings.push({
+          file: relPath,
+          line: index + 1,
+          rule: 'artifact-remote-resource',
+          detail: 'CSS 产物包含远程外部资源引用'
+        });
+      }
+    }
+    return findings;
+  }
+
+  if (ext === '.svg') {
+    const lines = text.split(/\r?\n/);
+    const svgRemoteRegex = /<(?:image|script|use)\b[^>]*\b(?:xlink:)?href\s*=\s*['"]\s*(?:https?:|\/\/)|\burl\s*\(\s*['"]?\s*(?:https?:|\/\/)/gi;
+    for (let index = 0; index < lines.length; index++) {
+      svgRemoteRegex.lastIndex = 0;
+      if (svgRemoteRegex.test(lines[index])) {
+        findings.push({
+          file: relPath,
+          line: index + 1,
+          rule: 'artifact-remote-resource',
+          detail: 'SVG 产物包含远程外部资源引用'
+        });
+      }
+    }
+    return findings;
+  }
+
+  if (ext === '.js' || ext === '.mjs' || ext === '.cjs') {
+    const lines = text.split(/\r?\n/);
+    for (let index = 0; index < lines.length; index++) {
+      const line = lines[index];
+      for (const pattern of REMOTE_ASSET_JS_PATTERNS) {
+        pattern.lastIndex = 0;
+        if (pattern.test(line)) {
+          findings.push({
+            file: relPath,
+            line: index + 1,
+            rule: 'artifact-remote-resource',
+            detail: 'JS 产物包含远程外部资源或 CDN 引用'
+          });
+          break;
         }
       }
     }
   }
 
-  return { ok: findings.length === 0, findings };
+  return findings;
+}
+
+export async function scanForbiddenAndPackage(
+  rootDir,
+  {
+    maxFileBytes = DEFAULT_MAX_TEXT_SCAN_BYTES,
+    excludedDirs = EXCLUDED_SCAN_DIRS
+  } = {}
+) {
+  const findings = [];
+  const skipped = [];
+  const files = await walkReleaseFiles(rootDir, { excludedDirs });
+
+  // 1. 独立禁入文件检查（不依赖 .gitignore）
+  for (const { relPath, name } of files) {
+    const lowerName = name.toLowerCase();
+    const ext = path.extname(lowerName);
+
+    if (ext === '.har') {
+      findings.push({
+        file: relPath,
+        line: 1,
+        rule: 'forbidden-file-har',
+        detail: '检测到禁入抓包文件（.har）'
+      });
+    } else if (/^system\.collections\./i.test(name)) {
+      findings.push({
+        file: relPath,
+        line: 1,
+        rule: 'forbidden-file-capture-dump',
+        detail: '检测到禁入序列化抓包残余文件'
+      });
+    } else if ((lowerName === '.env' || lowerName.startsWith('.env.')) && !SAFE_ENV_TEMPLATE_NAMES.has(lowerName)) {
+      findings.push({
+        file: relPath,
+        line: 1,
+        rule: 'forbidden-file-env',
+        detail: '检测到禁入环境配置文件（.env）'
+      });
+    } else if (FORBIDDEN_KEY_EXTENSIONS.has(ext) || FORBIDDEN_KEY_BASENAMES.has(lowerName)) {
+      findings.push({
+        file: relPath,
+        line: 1,
+        rule: 'forbidden-file-private-key',
+        detail: '检测到禁入私钥或证书文件'
+      });
+    }
+
+    if (relPath.startsWith('extension/')) {
+      if (
+        relPath.includes('/node_modules/') ||
+        EXTENSION_FORBIDDEN_EXTENSIONS.has(ext) ||
+        EXTENSION_FORBIDDEN_BASENAMES.has(lowerName)
+      ) {
+        findings.push({
+          file: relPath,
+          line: 1,
+          rule: 'package-forbidden-extension-file',
+          detail: '扩展发布目录包含禁入文件'
+        });
+      }
+    }
+  }
+
+  // 2. 扩展打包清单与本地引用完整性检查
+  const extensionDir = path.join(rootDir, 'extension');
+  const manifestPath = path.join(extensionDir, 'manifest.json');
+  if (existsSync(manifestPath)) {
+    try {
+      const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+      const declaredRefs = [];
+      if (typeof manifest?.background?.service_worker === 'string') {
+        declaredRefs.push(manifest.background.service_worker);
+      }
+      if (manifest?.icons && typeof manifest.icons === 'object') {
+        for (const iconPath of Object.values(manifest.icons)) {
+          if (typeof iconPath === 'string') declaredRefs.push(iconPath);
+        }
+      }
+      if (typeof manifest?.action?.default_icon === 'string') {
+        declaredRefs.push(manifest.action.default_icon);
+      } else if (manifest?.action?.default_icon && typeof manifest.action.default_icon === 'object') {
+        for (const iconPath of Object.values(manifest.action.default_icon)) {
+          if (typeof iconPath === 'string') declaredRefs.push(iconPath);
+        }
+      }
+      for (const ref of declaredRefs) {
+        const resolved = resolveSafeLocalPath(extensionDir, ref);
+        if (!resolved.ok) {
+          findings.push({
+            file: 'extension/manifest.json',
+            line: 1,
+            rule: 'package-manifest-invalid-path',
+            detail: '扩展清单声明了非法的资源路径'
+          });
+        } else if (!existsSync(resolved.fullPath)) {
+          findings.push({
+            file: 'extension/manifest.json',
+            line: 1,
+            rule: 'package-manifest-missing-asset',
+            detail: '扩展清单声明的本地资源缺失'
+          });
+        }
+      }
+    } catch {
+      findings.push({
+        file: 'extension/manifest.json',
+        line: 1,
+        rule: 'package-manifest-invalid',
+        detail: '无法解析 extension/manifest.json'
+      });
+    }
+  }
+
+  const workbenchHtmlPath = path.join(extensionDir, 'workbench.html');
+  if (existsSync(workbenchHtmlPath)) {
+    const htmlText = await readFile(workbenchHtmlPath, 'utf8');
+    const lines = htmlText.split(/\r?\n/);
+    const localTagRefRegex = /<(?:script\b[^>]*\bsrc|link\b[^>]*\bhref)\s*=\s*['"]([^'"]+)['"]/gi;
+    for (let index = 0; index < lines.length; index++) {
+      localTagRefRegex.lastIndex = 0;
+      let match;
+      while ((match = localTagRefRegex.exec(lines[index])) !== null) {
+        const ref = match[1].trim();
+        if (/^(?:https?:|\/\/)/i.test(ref)) continue; // 远程资源由产物检查统一拦截
+        const resolved = resolveSafeLocalPath(extensionDir, ref);
+        if (!resolved.ok || !existsSync(resolved.fullPath)) {
+          findings.push({
+            file: 'extension/workbench.html',
+            line: index + 1,
+            rule: 'package-html-missing-asset',
+            detail: '工作台入口 HTML 引用的本地构建产物缺失或路径非法'
+          });
+        }
+      }
+    }
+    const inlineScriptRegex = /<script\b(?![^>]*\bsrc\s*=)[^>]*>([\s\S]*?)<\/script>/gi;
+    let inlineMatch;
+    while ((inlineMatch = inlineScriptRegex.exec(htmlText)) !== null) {
+      if (inlineMatch[1].trim().length > 0) {
+        const line = htmlText.slice(0, inlineMatch.index).split(/\r?\n/).length;
+        findings.push({
+          file: 'extension/workbench.html',
+          line,
+          rule: 'artifact-inline-script',
+          detail: '工作台入口 HTML 包含违反 MV3 CSP 的内联脚本'
+        });
+      }
+    }
+  }
+
+  const registryPath = path.join(extensionDir, 'features', 'registry.json');
+  if (existsSync(registryPath)) {
+    try {
+      const entries = JSON.parse(await readFile(registryPath, 'utf8'));
+      const featuresDir = path.join(extensionDir, 'features');
+      if (Array.isArray(entries)) {
+        for (const entry of entries) {
+          for (const field of ['module', 'contracts']) {
+            if (!entry?.[field]) continue;
+            const resolved = resolveSafeLocalPath(featuresDir, entry[field]);
+            if (!resolved.ok || !existsSync(resolved.fullPath)) {
+              findings.push({
+                file: 'extension/features/registry.json',
+                line: 1,
+                rule: 'package-registry-missing-asset',
+                detail: '功能注册表声明的模块或契约文件缺失或路径非法'
+              });
+            }
+          }
+        }
+      }
+    } catch {
+      findings.push({
+        file: 'extension/features/registry.json',
+        line: 1,
+        rule: 'package-registry-invalid',
+        detail: '无法解析 extension/features/registry.json'
+      });
+    }
+  }
+
+  // 3. 构建产物可提取文本与远程资源检查
+  const artifactFiles = files.filter(({ relPath }) =>
+    relPath.startsWith('extension/ui-dist/') ||
+    relPath.startsWith('extension/icons/') ||
+    relPath === 'extension/workbench.html' ||
+    /^extension\/labs\/[^/]+\.html$/i.test(relPath)
+  );
+
+  for (const { fullPath, relPath } of artifactFiles) {
+    const ext = path.extname(relPath).toLowerCase();
+    const fileStat = await stat(fullPath);
+    if (fileStat.size > maxFileBytes) {
+      skipped.push({
+        file: relPath,
+        bytes: fileStat.size,
+        limitBytes: maxFileBytes,
+        reason: 'artifact-exceeds-limit'
+      });
+      continue;
+    }
+
+    const rawBuffer = await readFile(fullPath);
+    const isBinary = BINARY_EXTENSIONS.has(ext) || rawBuffer.includes(0);
+    if (isBinary) {
+      const extracted = extractPrintableAsciiStrings(rawBuffer).join('\n');
+      if (extracted.length > 0) {
+        const secretHits = scanTextLinesWithSecretRules(relPath, extracted, { rulePrefix: 'artifact-' });
+        for (const hit of secretHits) {
+          findings.push({ ...hit, line: 1 });
+        }
+        for (const pattern of REMOTE_ASSET_JS_PATTERNS) {
+          pattern.lastIndex = 0;
+          if (pattern.test(extracted)) {
+            findings.push({
+              file: relPath,
+              line: 1,
+              rule: 'artifact-remote-resource',
+              detail: '二进制构建产物可提取文本包含远程外部资源引用'
+            });
+            break;
+          }
+        }
+      }
+      continue;
+    }
+
+    const text = rawBuffer.toString('utf8');
+    if (relPath.startsWith('extension/ui-dist/')) {
+      findings.push(...scanTextLinesWithSecretRules(relPath, text, { rulePrefix: 'artifact-' }));
+    }
+    findings.push(...scanArtifactRemoteResources(relPath, ext, text));
+  }
+
+  return { ok: findings.length === 0, findings, skipped };
 }
 
 export async function scanChromeQaDrift(rootDir, registeredScripts = CHROME_QA_SCRIPTS) {
@@ -578,25 +1048,32 @@ export async function scanIssueCommentsIntegrity(rootDir) {
   return { ok: findings.length === 0, findings };
 }
 
-export async function runStaticChecks(rootDir) {
+export async function runStaticChecks(rootDir, options = {}) {
   const runTimed = async fn => {
     const start = performance.now();
-    const result = await fn(rootDir);
+    const result = await fn();
     return { ...result, durationMs: Math.round(performance.now() - start) };
   };
 
-  const docIdHardcoding = await runTimed(scanHardcodedDocIds);
-  const contractDrift = await runTimed(scanContractDrift);
-  const secretLeaks = await runTimed(scanSecretLeaks);
-  const chromeQaDrift = await runTimed(scanChromeQaDrift);
-  const issueComments = await runTimed(scanIssueCommentsIntegrity);
+  const docIdHardcoding = await runTimed(() => scanHardcodedDocIds(rootDir));
+  const contractDrift = await runTimed(() => scanContractDrift(rootDir));
+  const secretLeaks = await runTimed(() => scanSecretLeaks(rootDir, options));
+  const packageAndArtifacts = await runTimed(() => scanForbiddenAndPackage(rootDir, options));
+  const chromeQaDrift = await runTimed(() => scanChromeQaDrift(rootDir));
+  const issueComments = await runTimed(() => scanIssueCommentsIntegrity(rootDir));
 
   const findings = [
     ...docIdHardcoding.findings,
     ...contractDrift.findings,
     ...secretLeaks.findings,
+    ...packageAndArtifacts.findings,
     ...chromeQaDrift.findings,
     ...issueComments.findings
+  ];
+
+  const skipped = [
+    ...(secretLeaks.skipped ?? []),
+    ...(packageAndArtifacts.skipped ?? [])
   ];
 
   return {
@@ -604,10 +1081,19 @@ export async function runStaticChecks(rootDir) {
       docIdHardcoding.ok &&
       contractDrift.ok &&
       secretLeaks.ok &&
+      packageAndArtifacts.ok &&
       chromeQaDrift.ok &&
       issueComments.ok,
-    results: { docIdHardcoding, contractDrift, secretLeaks, chromeQaDrift, issueComments },
-    findings
+    results: {
+      docIdHardcoding,
+      contractDrift,
+      secretLeaks,
+      packageAndArtifacts,
+      chromeQaDrift,
+      issueComments
+    },
+    findings,
+    skipped
   };
 }
 
@@ -659,11 +1145,28 @@ async function listUnitTestFiles(rootDir) {
     .sort();
 }
 
-function printStaticStage(label, result) {
+export function formatStaticStage(label, result) {
   const status = result.ok ? 'PASS' : 'FAIL';
-  console.log(`[${status}] ${label} (${result.durationMs} ms, findings: ${result.findings.length})`);
-  for (const finding of result.findings) {
-    console.error(`  - ${finding.file}:${finding.line} [${finding.rule}] ${finding.detail}`);
+  const skippedList = Array.isArray(result.skipped) ? result.skipped : [];
+  const skipSuffix = skippedList.length > 0 ? `, skipped: ${skippedList.length}` : '';
+  const header = `[${status}] ${label} (${result.durationMs ?? 0} ms, findings: ${result.findings.length}${skipSuffix})`;
+  const findingLines = result.findings.map(
+    finding => `  - ${finding.file}:${finding.line} [${finding.rule}] ${finding.detail}`
+  );
+  const skippedLines = skippedList.map(
+    item => `  - [SKIP] ${item.file} (${item.bytes} bytes > ${item.limitBytes} bytes, reason=${item.reason})`
+  );
+  return { header, findingLines, skippedLines };
+}
+
+function printStaticStage(label, result) {
+  const formatted = formatStaticStage(label, result);
+  console.log(formatted.header);
+  for (const line of formatted.findingLines) {
+    console.error(line);
+  }
+  for (const line of formatted.skippedLines) {
+    console.warn(line);
   }
 }
 
@@ -671,7 +1174,7 @@ function printUsage() {
   console.log([
     '用法：node scripts/check.mjs [--static-only | --unit-only | --help]',
     `  (无参数)        静态门禁扫描 -> 全量单元测试 -> ${CHROME_QA_SCRIPTS.length} 组 Chrome 隔离 QA`,
-    '  --static-only   仅执行 5 类静态门禁扫描',
+    '  --static-only   仅执行 6 类静态门禁扫描',
     '  --unit-only     执行静态门禁扫描 + 全量单元测试'
   ].join('\n'));
 }
@@ -697,7 +1200,8 @@ async function main() {
   const staticOutcome = await runStaticChecks(repoRoot);
   printStaticStage('doc_id 零硬编码扫描', staticOutcome.results.docIdHardcoding);
   printStaticStage('契约漂移扫描', staticOutcome.results.contractDrift);
-  printStaticStage('脱敏泄漏扫描', staticOutcome.results.secretLeaks);
+  printStaticStage('全仓脱敏泄漏扫描', staticOutcome.results.secretLeaks);
+  printStaticStage('禁入文件与打包产物扫描', staticOutcome.results.packageAndArtifacts);
   printStaticStage('Chrome QA 注册一致性扫描', staticOutcome.results.chromeQaDrift);
   printStaticStage('任务票 Comments 完整性扫描', staticOutcome.results.issueComments);
   summary.push({
@@ -708,6 +1212,7 @@ async function main() {
       staticOutcome.results.docIdHardcoding.durationMs +
       staticOutcome.results.contractDrift.durationMs +
       staticOutcome.results.secretLeaks.durationMs +
+      staticOutcome.results.packageAndArtifacts.durationMs +
       staticOutcome.results.chromeQaDrift.durationMs +
       staticOutcome.results.issueComments.durationMs
   });
@@ -756,7 +1261,8 @@ async function main() {
   for (const item of summary) {
     console.log(`${item.ok ? 'PASS' : 'FAIL'} | exit=${item.code} | ${item.durationMs} ms | ${item.name}`);
   }
-  console.log(`总耗时：${totalMs} ms；失败项：${failed.length}`);
+  const skipSummary = staticOutcome.skipped.length > 0 ? `；跳过大文件：${staticOutcome.skipped.length}` : '';
+  console.log(`总耗时：${totalMs} ms；失败项：${failed.length}${skipSummary}`);
 
   if (failed.length > 0) {
     console.error(`失败项列表：${failed.map(item => `${item.name}(exit=${item.code})`).join(', ')}`);
