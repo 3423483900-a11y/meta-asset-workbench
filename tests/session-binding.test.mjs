@@ -5,6 +5,7 @@ import { createMetaSessionTransport } from '../extension/meta-session-transport.
 import { ContractTransportAdapter } from '../extension/contract-adapter.mjs';
 import { WorkbenchSession } from '../extension/session.mjs';
 import { createGraphTransport } from '../extension/graph-transport.mjs';
+import { isGraphWrite } from './helpers/graph-request.mjs';
 
 const contracts = JSON.parse(await readFile(new URL('../extension/config/session-contracts.json', import.meta.url)));
 
@@ -30,7 +31,7 @@ function makeBindingTest() {
         changeAt('businesses');
         return Response.json({data:[{id:'201'}]});
       }
-      if (init.method === 'POST') {
+      if (isGraphWrite(init)) {
         state.sends++;
         changeAt('receipt');
         if (state.failReadback) throw new TypeError('offline response interrupted');
@@ -123,7 +124,7 @@ function stopHarness() {
           }
           return Response.json({data:[{id:'201'},{id:'202'}]});
         }
-        if (init.method === 'POST') { state.writes++; return Response.json({success:true}); }
+        if (isGraphWrite(init)) { state.writes++; return Response.json({success:true}); }
         throw new Error('Unexpected offline operation');
       }
     });

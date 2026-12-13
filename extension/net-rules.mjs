@@ -1,4 +1,4 @@
-export const META_NET_RULE_IDS = [1001, 1002, 1003, 1004];
+export const META_NET_RULE_IDS = [1001, 1002, 1003, 1004, 1005];
 
 const headerRule = (id, urlFilter, origin, referer, secFetchSite, extensionId) => ({
   id,
@@ -27,7 +27,8 @@ export function buildMetaNetRules(extensionId) {
     headerRule(1001, '||business.facebook.com/', 'https://business.facebook.com', 'https://business.facebook.com/', 'none', extensionId),
     headerRule(1002, '||www.facebook.com/', 'https://www.facebook.com', 'https://www.facebook.com/', 'none', extensionId),
     headerRule(1003, '||adsmanager.facebook.com/', 'https://adsmanager.facebook.com', 'https://adsmanager.facebook.com/', 'none', extensionId),
-    headerRule(1004, '||adsmanager-graph.facebook.com/', 'https://adsmanager.facebook.com', 'https://adsmanager.facebook.com/', 'same-site', extensionId)
+    headerRule(1004, '||adsmanager-graph.facebook.com/', 'https://adsmanager.facebook.com', 'https://adsmanager.facebook.com/', 'same-site', extensionId),
+    headerRule(1005, '||graph.facebook.com/', 'https://www.facebook.com', 'https://www.facebook.com/', 'same-site', extensionId)
   ];
 }
 

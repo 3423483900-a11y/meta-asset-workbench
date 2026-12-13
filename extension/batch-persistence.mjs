@@ -16,6 +16,19 @@ export function createBatchPersistence(area, journal, prefix, scopeKeys, upgrade
     return tail;
   }
 
+  function remove(id) {
+    ids.delete(id);
+    journal.removeItem(prefix + id);
+    tail = tail
+      .then(async () => {
+        await area.set({ [index]: [...ids] });
+        if (typeof area.remove === 'function') await area.remove(prefix + id);
+        return true;
+      })
+      .catch(() => false);
+    return tail;
+  }
+
   async function restore() {
     const stored = (await area.get(index))[index] ?? [];
     if (!Array.isArray(stored) || stored.some(id => typeof id !== 'string' || !/^[\w-]+$/.test(id) || id === 'ids')) {
@@ -52,6 +65,6 @@ export function createBatchPersistence(area, journal, prefix, scopeKeys, upgrade
       tail = restoring.then(() => true, () => false);
       return restoring;
     },
-    write, flushed:() => tail
+    write, remove, flushed:() => tail
   };
 }

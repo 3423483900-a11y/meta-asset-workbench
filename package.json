@@ -1,0 +1,11 @@
+{
+  "name": "meta-asset-workbench",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:ui": "npm --prefix ui-src run build"
+  },
+  "devDependencies": {
+    "happy-dom": "^21.0.4"
+  }
+}

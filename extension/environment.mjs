@@ -1,13 +1,29 @@
-import { ContractTransportAdapter, failure } from './contract-adapter.mjs';
+import {
+  BM_SESSION_OPERATIONS,
+  ContractTransportAdapter,
+  PAGE_SESSION_OPERATIONS,
+  TWO_STEP_SESSION_OPERATIONS,
+  failure
+} from './contract-adapter.mjs';
 import { createGraphTransport } from './graph-transport.mjs';
 import { createMetaSessionTransport } from './meta-session-transport.mjs';
 import { ensureMetaNetRules } from './net-rules.mjs';
 import { CONNECTION_KEY, createRuntimeTransport } from './runtime-config.mjs';
+import { recordDiagnostic } from './session-diagnostics.mjs';
 import { createSessionProvider } from './session-provider.mjs';
+import { createBmSessionTransport } from './transports/bm-session-transport.mjs';
+import { readContractOverrides } from './transports/docid-self-heal.mjs';
+import { createPageSessionTransport } from './transports/page-session-transport.mjs';
+import {
+  createTwoStepChallengeVault,
+  createTwoStepFixtureStore,
+  createTwoStepVerificationTransport
+} from './transports/two-step-verification.mjs';
 
 export async function createEnvironment({
   readJSON, features = [], liveTransport, fetchImpl, storageArea = globalThis.chrome?.storage?.local,
   cookiesApi = globalThis.chrome?.cookies,
+  now,
   importProvider = path => import(new URL(path, import.meta.url).href)
 }) {
   let provider;
@@ -50,9 +66,11 @@ export async function createEnvironment({
     loadOptional('authorization.json', () => true),
     loadOptional('session-contracts.json', config => isMap(config.reads) && isMap(config.writes))
   ]);
+  const twoStepFixtureStore = createTwoStepFixtureStore({ ...(now ? { now } : {}) });
   const fixtureReads = { ...fixture.reads };
   const fixtureWrites = { ...fixture.writes };
   const handlers = {
+    ...twoStepFixtureStore.handlers,
     verifyIdentity({ role, scenario }) {
       const error = fixture.scenarios[scenario];
       if (error) {
@@ -85,18 +103,44 @@ export async function createEnvironment({
   const fixtureTransport = async ({ operation, input, context }) => {
     const handler = handlers[operation];
     if (typeof handler !== 'function') return failure('CONTRACT_UNCONFIGURED', '契约未配置');
-    const data = await handler(input, context);
+    const data = await handler(input, context, { twoStepFixtureStore });
     if (data === undefined) throw new Error('Missing fixture response');
     return typeof data?.ok === 'boolean' ? data : { ok: true, data };
   };
   const canUseSessionChannel = !liveTransport && authConfig?.version === 1 &&
     authConfig.source === 'chrome.storage.local' && sessionContracts?.version === 1;
-  const sessionProvider = canUseSessionChannel ? createSessionProvider({ cookiesApi, fetchImpl }) : null;
+  const twoStepVault = canUseSessionChannel ? createTwoStepChallengeVault({ ...(now ? { now } : {}) }) : null;
+  const sessionProvider = canUseSessionChannel
+    ? createSessionProvider({
+        cookiesApi,
+        fetchImpl,
+        onSessionChange: ({ previousAccountId, revision }) => {
+          if (previousAccountId) twoStepVault.purgeForAccount(previousAccountId);
+          twoStepVault.purgeStale(revision);
+        }
+      })
+    : null;
+  const twoStepTransport = canUseSessionChannel
+    ? createTwoStepVerificationTransport({
+        sessionProvider,
+        challengeVault: twoStepVault,
+        fetchImpl,
+        ...(now ? { now } : {})
+      })
+    : null;
+  const metaSessionTransport = canUseSessionChannel ? createMetaSessionTransport({ sessionProvider, fetchImpl, ...(now ? { now } : {}) }) : null;
+  const bmSessionTransport = canUseSessionChannel ? createBmSessionTransport({ sessionProvider, fetchImpl, challengeVault: twoStepVault }) : null;
+  const pageSessionTransport = canUseSessionChannel ? createPageSessionTransport({ sessionProvider, fetchImpl, challengeVault: twoStepVault }) : null;
   const sessionAdapter = canUseSessionChannel ? new ContractTransportAdapter({
     mode: 'live',
     reads: { version: sessionContracts.version, operations: sessionContracts.reads },
     writes: { version: sessionContracts.version, operations: sessionContracts.writes },
-    transport: createMetaSessionTransport({ sessionProvider, fetchImpl })
+    transport: request => {
+      if (TWO_STEP_SESSION_OPERATIONS.has(request.operation)) return twoStepTransport(request);
+      if (BM_SESSION_OPERATIONS.has(request.operation)) return bmSessionTransport(request);
+      if (PAGE_SESSION_OPERATIONS.has(request.operation)) return pageSessionTransport(request);
+      return metaSessionTransport(request);
+    }
   }) : null;
 
   function liveAdapter() {
@@ -107,6 +151,7 @@ export async function createEnvironment({
       availability: operation => active.availability(operation),
       async execute(operation, input, context, options) {
         if (operation === 'verifyIdentity') {
+          twoStepVault?.purgeStale?.(sessionProvider.getSessionRevision?.());
           let hasStoredGraph = false;
           if (storageArea) {
             try {
@@ -114,10 +159,24 @@ export async function createEnvironment({
               hasStoredGraph = Boolean(stored);
             } catch {
               active = officialAdapter;
+              recordDiagnostic({
+                operation: 'verifyIdentity',
+                stage: 'storage-read',
+                channel: 'official-graph',
+                mode: 'live',
+                errorCode: 'CONFIG_UNAVAILABLE',
+                ok: false
+              });
               return failure('CONFIG_UNAVAILABLE', '无法读取本地 Graph 授权配置');
             }
           }
           if (!hasStoredGraph && await sessionProvider.getCurrentUserId()) {
+            const overridesRes = await readContractOverrides({ storageArea });
+            if (!overridesRes.ok) {
+              active = officialAdapter;
+              return overridesRes;
+            }
+            sessionAdapter.setOverrides(overridesRes.data.overrides);
             await ensureMetaNetRules();
             active = sessionAdapter;
             return sessionAdapter.execute(operation, input, context, options);
@@ -130,6 +189,7 @@ export async function createEnvironment({
   }
 
   return {
+    twoStepFixtureStore,
     adapterFor(mode) {
       return mode === 'fixture'
         ? new ContractTransportAdapter({

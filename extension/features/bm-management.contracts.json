@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "description": "BM 管理工作台测试契约（覆盖 BM 列表、邀请接入、成员邀请、增加主页双 ID 互证/获取归属权/申请访问权限、移除管理员/取消邀请及移除共享广告账户）",
+  "fixture": {
+    "reads": {
+      "listBusinesses": {},
+      "readSelfBusinessUsers": {},
+      "listBmPeopleAndInvites": {},
+      "listBmAdAccounts": {},
+      "readBmInvitation": {},
+      "resolveBmPage": {}
+    },
+    "writes": {
+      "acceptBmInvitation": {},
+      "inviteBmMember": {},
+      "claimBmPage": {},
+      "requestBmPageAccess": {},
+      "requestBmAdAccountAccess": {},
+      "claimBmAdAccount": {},
+      "removeBmMember": {},
+      "cancelBmInvite": {},
+      "removeBmAdAccount": {}
+    }
+  }
+}

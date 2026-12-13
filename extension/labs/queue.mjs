@@ -1,6 +1,33 @@
 import { openBatchQueue } from '../batch-queue.mjs';
 import { renderBatchProgress } from '../ui/batch-progress.mjs';
-import {el,openDrawer} from '../ui/controls.js';
+
+function el(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v == null || v === false) continue;
+    if (k === 'class') node.className = v;
+    else if (k.startsWith('on') && typeof v === 'function') node.addEventListener(k.slice(2), v);
+    else if (k === 'checked' || k === 'disabled' || k === 'value') node[k] = v;
+    else node.setAttribute(k, v === true ? '' : String(v));
+  }
+  node.append(...children.flat(Infinity).filter(c => c != null && c !== false));
+  return node;
+}
+
+function openDrawer({ title, signal } = {}) {
+  const heading = el('h2', {}, title || '');
+  const body = el('div', {});
+  const footer = el('footer', {});
+  const dialog = el('dialog', { 'aria-label': title || '' }, el('header', {}, heading), body, footer);
+  const close = () => {
+    if (dialog.open) dialog.close();
+    dialog.remove();
+  };
+  signal?.addEventListener('abort', close, { once: true });
+  document.body.append(dialog);
+  dialog.showModal();
+  return { dialog, heading, body, footer, close };
+}
 
 const get = id => document.getElementById(id);
 let queue, viewLife;

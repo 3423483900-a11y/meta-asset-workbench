@@ -170,6 +170,11 @@ if (!configured.ok) throw new Error(configured.message)
 | `contract-adapter.mjs`、`contract-fields.mjs`、`graph-transport.mjs` | `ContractTransportAdapter` 与 `requiredContracts()` 验证操作声明，`validFields()/mapFields()` 投影字段，`createGraphTransport()` 执行公开 Graph 请求。 |
 | `runtime-config.mjs`、`public-graph.mjs` | `setGraphConnection()/getGraphConnectionInfo()/clearGraphConnection()` 管理本机连接。`createRuntimeTransport()` 核实身份并按连接分派操作，`loadPreferences()` 迁移环境偏好。公开关系的读取走 `readPublicRelation()`，写回执由 `publicAcknowledgment()` 解析，`validatePublicInput()` 检查角色与范围。 |
 | `config/live-reads.json`、`config/live-writes.json`、`config/authorization.json`、`config/fixture.json` | 真实读写声明、真实授权入口、样本身份/场景。各配置独立加载。映射写法见 [CONTRACTS.md](../extension/CONTRACTS.md)。 |
+| [`meta-session-transport.mjs`](../extension/meta-session-transport.mjs) | `createMetaSessionTransport()`、`buildBizGraphqlRequest()`；Browser Session 真实通道传输与 BizKit GraphQL/HTML 数据集读写归约（见 [ADR-0004](adr/0004-browser-session-transport.md) · [ADR-0005](adr/0005-browser-session-bizkit-dataset-semantics.md)）。 |
+| [`session-provider.mjs`](../extension/session-provider.mjs) | `createSessionProvider()`、`extractWebTokens()/extractDtsgTokens()/extractEaabToken()/extractEaagToken()/computeJazoest()/detectAuthPageIssue()`；按 `c_user` 与 BM 隔离的纯内存会话凭证提取、缓存失效与登录/风控页检测。 |
+| [`net-rules.mjs`](../extension/net-rules.mjs) | `buildMetaNetRules()`、`registerMetaNetRules()`、`ensureMetaNetRules()`；为四个 Meta 域幂等注册仅作用于扩展 `xmlhttprequest` 的 `declarativeNetRequest` 动态请求头规则（见 [ADR-0004](adr/0004-browser-session-transport.md)）。 |
+| [`session-diagnostics.mjs`](../extension/session-diagnostics.mjs) | `recordDiagnostic()`、`getDiagnosticEvents()`、`clearDiagnostics()`、`logLiveWarning()`、`buildSanitizedDiagnosticsSummary()`；纯内存白名单脱敏诊断环形缓存与摘要构建，零凭证落盘。 |
+| [`config/session-contracts.json`](../extension/config/session-contracts.json) | Browser Session 通道外置读写契约（`version: 1`）与已验活 BizKit GraphQL `docId` / 固定常量清单（见 [ADR-0004](adr/0004-browser-session-transport.md) · [ADR-0005](adr/0005-browser-session-bizkit-dataset-semantics.md)）。 |
 | `batch-queue.mjs`、`batch-persistence.mjs` | `openBatchQueue()` 提供 `ready/start/snapshot/subscribe/pause/resume/abandon/refresh/correctTarget/close` 等操作。按身份与队列类型协调标签页所有权。`createBatchPersistence()` 恢复旧记录并串行写回 Chrome 存储。 |
 | `features/registry.json` | 列出随包加载的功能模块和配套测试契约。 |
 | `features/asset-lookup.mjs`、`asset-list.mjs`、`asset-lookup-fixtures.mjs`、`asset-lookup.contracts.json`（同目录） | `mount()` 提供查找表单；`readAssetList()` 负责四类列表的分页、范围、稳定 ID 与完整性。样本模块提供脱敏资产及分页响应。 |
@@ -195,6 +200,8 @@ if (!configured.ok) throw new Error(configured.message)
 | `accept-workbench`、`accept-fixtures`、`accept-view` | 协议快照、接受与逐像素回查、样本及 B 端交互。 |
 | `assign-workbench`、`assign-fixtures`、`assign-view` | 双边多选、关联、账户级熔断、样本及界面。 |
 | `drawer`、`pixel-lifecycle` | 抽屉行为和由分享、接收至账户分配的业务链。 |
+| `meta-session-transport`、`session-provider`、`net-rules`、`session-binding` | Browser Session 通道传输与 BizKit 语义、内存凭证提取缓存、DNR 动态请求头及身份/通道切换绑定（见 [ADR-0004](adr/0004-browser-session-transport.md) · [ADR-0005](adr/0005-browser-session-bizkit-dataset-semantics.md)）。 |
+| `session-diagnostics`、`check-gate`、`release-evidence` | 白名单脱敏诊断环形缓存与摘要、[`scripts/check.mjs`](../scripts/check.mjs) 静态门禁扫描，以及脱敏实证归档零凭证核验。 |
 
 | 文件 | 入口与用途 |
 | --- | --- |

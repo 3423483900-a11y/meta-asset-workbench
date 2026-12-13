@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   computeJazoest,
   createSessionProvider,
+  extractDtsgTokens,
   extractEaabRedirect,
   extractEaabToken,
   extractEaagToken,
@@ -297,4 +298,109 @@ test('假阳性防护：模块名包含 checkpoint/two_step_verification/login �
   const dtsg = await multiSource.getDtsgTokens();
   assert.equal(dtsg.ok, true);
   assert.equal(dtsg.data.fbDtsg, 'DTSG_BIZ');
+});
+
+test('extractDtsgTokens 提取运行时基座字段、过滤 undefined 并始终现算 jazoest', () => {
+  const html = [
+    '["DTSGInitialData",[],{"token":"AQH_dtsg_live"},258]',
+    '["LSD",[],{"token":"AVlsd_live"},323]',
+    '"jazoest":"299999"',
+    '{"haste_session":"20066.BP:biz_pkg.2.0..0","client_revision":1018765432,"__spin_r":1018765432,"__spin_b":"trunk","__spin_t":1732800000}'
+  ].join(' ');
+  const parsed = extractDtsgTokens(html);
+  assert.equal(parsed.fbDtsg, 'AQH_dtsg_live');
+  assert.equal(parsed.lsd, 'AVlsd_live');
+  assert.equal(parsed.jazoest, computeJazoest('AQH_dtsg_live'));
+  assert.notEqual(parsed.jazoest, '299999');
+  assert.equal(parsed.hs, '20066.BP:biz_pkg.2.0..0');
+  assert.equal(parsed.rev, '1018765432');
+  assert.equal(parsed.spinR, '1018765432');
+  assert.equal(parsed.spinB, 'trunk');
+  assert.equal(parsed.spinT, '1732800000');
+
+  const sparse = extractDtsgTokens('["DTSGInitialData",[],{"token":"DTSG_ONLY"}] {"__hs":"undefined","__spin_b":""}');
+  assert.equal(sparse.fbDtsg, 'DTSG_ONLY');
+  assert.equal(sparse.jazoest, computeJazoest('DTSG_ONLY'));
+  assert.equal(sparse.hs, undefined);
+  assert.equal(sparse.rev, undefined);
+  assert.equal(sparse.spinR, undefined);
+  assert.equal(sparse.spinB, undefined);
+  assert.equal(sparse.spinT, undefined);
+});
+
+test('getDtsgTokens 按 c_user 与 c_user:bmId 纯内存隔离、支持精确与整户清理并跨源补齐 lsd', async () => {
+  let currentUser = '10001';
+  const calls = [];
+  const provider = createSessionProvider({
+    cookiesApi: { get: async () => ({ value: currentUser }) },
+    fetchImpl: async url => {
+      const href = String(url);
+      calls.push(href);
+      if (href.includes('bootloader-endpoint')) {
+        return new Response(`["DTSGInitialData",[],{"token":"DTSG_BOOT_${currentUser}"}]`);
+      }
+      if (href.includes('business_id=20001')) {
+        return new Response(
+          `,"accessToken":"EAAG_20001","context" ["DTSGInitialData",[],{"token":"DTSG_20001"}] ["LSD",[],{"token":"LSD_20001"}] ` +
+          `{"haste_session":"HS_BM_20001","client_revision":1001,"__spin_r":1001,"__spin_b":"trunk","__spin_t":1700000001}`
+        );
+      }
+      if (href.includes('business_id=20002')) {
+        return new Response(
+          `,"accessToken":"EAAG_20002","context" ["DTSGInitialData",[],{"token":"DTSG_20002"}] ["LSD",[],{"token":"LSD_20002"}] ` +
+          `{"haste_session":"HS_BM_20002","client_revision":1002}`
+        );
+      }
+      if (href.includes('adsmanager.facebook.com')) {
+        return new Response('<html>no eaab</html>');
+      }
+      throw new Error('Unexpected URL ' + href);
+    }
+  });
+
+  // bootloader 只有 fbDtsg 缺 lsd 时，getDtsgTokens({ bmId: '20001' }) 继续拉取对应 BM 设置页补齐 lsd 与基座字段
+  const bm1 = await provider.getDtsgTokens({ bmId: '20001' });
+  assert.equal(bm1.ok, true);
+  assert.equal(bm1.data.fbDtsg, 'DTSG_20001');
+  assert.equal(bm1.data.lsd, 'LSD_20001');
+  assert.equal(bm1.data.jazoest, computeJazoest('DTSG_20001'));
+  assert.equal(bm1.data.hs, 'HS_BM_20001');
+  assert.equal(bm1.data.rev, '1001');
+  assert.equal(bm1.data.spinR, '1001');
+  assert.equal(bm1.data.spinB, 'trunk');
+  assert.equal(bm1.data.spinT, '1700000001');
+
+  const bm2 = await provider.getDtsgTokens({ bmId: '20002' });
+  assert.equal(bm2.ok, true);
+  assert.equal(bm2.data.fbDtsg, 'DTSG_20002');
+  assert.equal(bm2.data.lsd, 'LSD_20002');
+  assert.equal(bm2.data.hs, 'HS_BM_20002');
+  assert.equal(bm2.data.rev, '1002');
+  assert.equal(bm2.data.spinR, undefined);
+
+  // invalidate(userId, bmId) 仅清理 dtsg:10001:20001，不影响 20002
+  const beforeExactInvalidate = calls.length;
+  provider.invalidate('10001', '20001');
+  assert.equal((await provider.getDtsgTokens({ bmId: '20002' })).data.lsd, 'LSD_20002');
+  assert.equal(calls.length, beforeExactInvalidate);
+
+  await provider.getDtsgTokens({ bmId: '20001' });
+  assert.ok(calls.slice(beforeExactInvalidate).some(u => u.includes('business_id=20001')));
+
+  // invalidate(userId) 同步清理全部 dtsg:10001:*
+  const beforeUserInvalidate = calls.length;
+  provider.invalidate('10001');
+  await provider.getDtsgTokens({ bmId: '20002' });
+  assert.ok(calls.slice(beforeUserInvalidate).some(u => u.includes('business_id=20002')));
+
+  // 非数字 bmId 返回 INVALID_INPUT 且零网络请求
+  const beforeBadBm = calls.length;
+  assert.equal((await provider.getDtsgTokens({ bmId: 'not-numeric' })).code, 'INVALID_INPUT');
+  assert.equal(calls.length, beforeBadBm);
+
+  // 切换 c_user 自动清理全部 dtsg:* 缓存
+  currentUser = '10002';
+  const user2Bm1 = await provider.getDtsgTokens({ bmId: '20001' });
+  assert.equal(user2Bm1.data.accountId, '10002');
+  assert.equal(user2Bm1.data.fbDtsg, 'DTSG_20001');
 });

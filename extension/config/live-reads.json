@@ -1,5 +1,15 @@
 {
   "version": 1,
+  "referenceNotes": {
+    "versionScope": "配置的 v24.0 是项目基线。Graph 与 Marketing API 的生命周期分别核对，AdsPixel 需在当前受支持版本验证。",
+    "permissions": "官方像素分享指南列出流程级应用权限。各 GET 的最小充分 OAuth 权限仍待按操作与授权主体核验。人员级访问、伙伴可见性和 BM 对像素的授权任务分别记录。",
+    "readShareEvidence": "GET /{pixelId}/agencies?fields=id 可核对可见伙伴的业务编号。该结果无法判定待接受协议或两项资产授权。",
+    "readAssignmentRelation": "GET /{pixelId}/shared_accounts?business={targetBmId}&fields=account_id 核对同一 BM 可见的像素与账户关联；须保持像素、BM 和分页范围一致。",
+    "ownerCheck": "官方 SDK 的 AdsPixel 节点支持 GET /{pixelId}?fields=id,owner_business。作为人工只读核验候选，先核对该编号指向 AdsPixel，再比对所有者。",
+    "unverifiedReads": ["listPendingAgreements", "listAgreementAssets", "readAgreementStatus", "readReceiverPermissions"],
+    "sdkReference": "https://github.com/facebook/facebook-python-business-sdk/blob/24.0.0/facebook_business/adobjects/adspixel.py",
+    "versionReference": "https://developers.facebook.com/documentation/ads-commerce/marketing-api/marketing-api-changelog"
+  },
   "operations": {
     "verifyIdentity": {
       "verified": true,

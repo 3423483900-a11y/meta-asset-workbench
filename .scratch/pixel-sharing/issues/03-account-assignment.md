@@ -34,3 +34,12 @@ Blocked by: 无
 阶段 3 联调先执行[测试环境历史记录核对](01-share-permissions.md#测试环境历史记录核对)。已发的 P1 × C1 仅以原接收方 BM 下同一组合的关联证据核销。尚不能核实的项继续保留「结果待核验」。另选独立测试组合时，重新记录账户可操作及该像素的两项投放权限。
 
 Browser Session 暂缺可核实 B 对指定 P1 两项权限的读取契约，工作台在分配前保留「权限待核验」，该组合的写请求数为 0。03 的真实正例由获授权的操作员在平台支持的渠道先核实 B 的全部所需权限，再完成单项分配和同一 P1 × C1 的写后回查。核对关联时须确认返回的根像素，续页还须核对像素、BM 和游标；分页证据不完整时保留待核验。
+
+
+### 2026-11-30 真机单次正例归档（`S3-LIVE-03-20261130`）
+
+- **通道与时间**：`browser-session` · `2026-11-30`（脱敏代号 `BM_B`、`P1_TEST`、`C1_TEST`）
+- **写前核验**：经 `readReceiverPermissions`（ADR-0005 决策 B 等效权限核验）、`readAssignmentAccount`（核验可操作广告账户 `C1_TEST`）与直连 `GET /{pixelId}/shared_accounts`（归属 `BM_B`）确认 `P1_TEST × C1_TEST` 写前尚未关联。
+- **单次写入与回执**：向 `POST https://adsmanager-graph.facebook.com/v16.0/{pixelId}/shared_accounts` 提交表单体参数 `{ business, account_id }`（配合 `credentials: 'include'` 与会话令牌），一次写入成功。
+- **写后结果**：写后经直连 `GET /{pixelId}/shared_accounts`（`fields=id,account_id,name`）回查命中 `C1_TEST`，工作台状态翻绿「已处理 · 已关联」。
+- **历史防重与未测反例**：既有已发未知组合的防重与单/全批熔断保护保持不变；真实服务端返回的账户级或单项级错误码映射尚未在真机触发，对应 `error_mapping` 诚实保留 `null`。[写契约归档](../prototype-write-contracts.json)

@@ -109,3 +109,88 @@ apiOrigin:"https://api.fbspider.com"
 **阶段结论：按用户更新的条件交回主会话，进入 `/to-spec` 与 `/to-tickets`。** 三类写入正例转入后续取证。分享、接受和分配的端点、操作标识、必要变量、成功回执、写后状态与错误映射登记在外置 `unverified_write_contract` 中，未核字段为 `null`。此占位键来自本轮交接决定。ADR-0002 规定操作标识与业务规则分离，并限定线上配置的适用范围。A-JSON-05、B-JSON-06 的私有只读网页标识均为取证元数据。后续需在可正常操作的测试环境分别观察成功及失败回包。[写契约占位](prototype-write-contracts.json) · [ADR-0002](../../docs/adr/0002-operation-identifiers.md) · [ADR-0003](../../docs/adr/0003-serial-queue.md)
 
 采集说明：补核 A 端请求时，浏览器曾把剪贴板中的任务说明填入伙伴筛选框。已清空并排除当次记录。A-JSON-05 的三份请求均逐份确认了 `searchTerm` 等于目标 B 的完整编号，结束后已恢复未筛选视图。
+
+## 五、S3-01 只读证据补记（2026-11-28 归档）
+
+本轮有两项新增证据。操作员提供了一张 BM_A 的界面截图，并报告了 BM_B 上一次读取被拒的结果。截图未显示采集时间。本轮没有取得原生网页的网络样本。以下四表中，「未知」表示缺少证据。四张表的核对顺序沿用本轮取证任务。
+
+### 1. BM_B 收到的申请
+
+| 字段 | 结果 |
+| --- | --- |
+| 观测编号 | `B-OP-01`（B 端操作员报告）；`A-UI-07`（A 端截图，仅供对照） |
+| 页面动作 | 截图显示 BM_A 的「申请 → 需要审核」，当前路径为 `/latest/settings/requests`。BM_B 同一页签的界面状态与跳转路径均未知。 |
+| Endpoint & Method | 原生网页读取的端点与方法未知。操作员另行报告既有 `received_requests` 读取返回 HTTP 200、业务错误码 10。 |
+| `fb_api_req_friendly_name` / `doc_id` / `variables` 键结构 | 均未知 |
+| 响应关键字段路径 | 协议列表、协议 ID、两端 BM 和状态的字段路径均未知。 |
+| `page_info` 形态 | 未知 |
+| 业务结论与边界 | BM_A 当前操作者的界面显示「No requests need review」。BM_B 本次读取被拒，不能据此认定 BM_B 列表为空、某个像素没有待接受协议，或已读到末页。 |
+
+### 2. BM_B 单份协议的资产清单与状态
+
+| 字段 | 结果 |
+| --- | --- |
+| 观测编号 | 无新增样本 |
+| 页面动作 | 未取得 BM_B 可展开的协议样本；是否有待接受协议未知。 |
+| Endpoint & Method | 未知 |
+| `fb_api_req_friendly_name` / `doc_id` / `variables` 键结构 | 均未知 |
+| 响应关键字段路径 | 协议根 ID、两端 BM、状态、资产类型、P1 与 OBJ1 的字段路径均未知。 |
+| `page_info` 形态 | 未知 |
+| 业务结论与边界 | 协议归属、是否仅含像素、资产清单完整性都待核验。 |
+
+### 3. BM_B 的逐像素投放权限
+
+| 字段 | 结果 |
+| --- | --- |
+| 观测编号 | 无新增样本 |
+| 页面动作 | 未取得 BM_B 的像素列表或详情样本；资产是自有还是获分享，未知。 |
+| Endpoint & Method | 列表与详情均未知 |
+| `fb_api_req_friendly_name` / `doc_id` / `variables` 键结构 | 列表与详情均未知 |
+| 响应关键字段路径 | 同时证明 BM_B、P1、「投放广告」及「查看和分析事件数据」的字段路径未知。 |
+| `page_info` 形态 | 未知 |
+| 业务结论与边界 | B 对 P1 的两项权限均待核验。只看见像素或当前人员的权限，不足以确认授权给 BM_B。 |
+
+### 4. BM_A 的像素业务编号与详情对象编号
+
+| 字段 | 结果 |
+| --- | --- |
+| 观测编号 | 本轮无新增列表样本。历史参照为 `A-JSON-03`。 |
+| 页面动作 | `A-UI-07` 显示申请页；本轮未观测数据集列表刷新。 |
+| Endpoint & Method | 本轮未知 |
+| `fb_api_req_friendly_name` / `doc_id` / `variables` 键结构 | 本轮均未知 |
+| 响应关键字段路径 | 本轮未取得能把同一节点中的 P1 与 OBJ1 关联起来的字段证据。 |
+| `page_info` 形态 | 本轮未知 |
+| 业务结论与边界 | 现有映射结论未更新。跨端核对使用 P1，OBJ1 仍限于已证实对应关系的详情读取。 |
+
+本轮真实业务写入 0 次。归档只使用角色与资产别名；未记录会话凭证、真实账号标识、人员姓名、查询串或游标原值。
+
+## 六、已发出的像素邀请与官方 Graph 接口核对（2026-11-28）
+
+操作员确认本次授权方向为图一 → 图二。以下 `INV1.BM_A` 指图一的分享方，`INV1.BM_B` 指图二的接收方，`INV1.P1` 指图一详情中的像素业务编号。本组别名仅用于本次邀请。截图时间及平台回执编号待补。原图、真实编号和人员姓名均未归档。[结构化观测](prototype-observations.json)
+
+| 补证票 | 当前证据 | 下一次只读核对 |
+| --- | --- | --- |
+| 01 跨 BM 分享 | 操作员确认已发邀请。图一显示选中资产的编号、所有者及人员级完全访问权限。图二有两条同名资产，其中一条标为「请求待处理」，另有不同资产显示一个伙伴。 | 在图二打开**带「请求待处理」的那一行**的 Details，对照图一核对业务编号与所有者。若详情未显示这些字段，记录缺项。按同一协议、两端 BM 与 P1 核准待接受清单后，才登记「待 B 接受」。 |
+| 02 接受共享协议 | 截图未展示协议详情或接受回执。图二的标记只说明接收方界面有一条待处理候选。 | 由 B 端管理员在「申请 → 需要审核」只读展开详情，记录协议别名、两端 BM、状态及未筛选的资产清单。人员页所列权限属于人员。逐像素核验还须看到授予 B 的「投放广告」和「查看、分析事件数据」。 |
+| 03 分配广告账户 | 本组无指定广告账户或 P1 × C1 关联记录。 | 只有已知目标 C1 且 B 有所需权限时，才在 B 端「已绑定的资产」核对该账户。限定为本轮只读观测。 |
+
+### 官方端点与权限说明
+
+| 用途 | 公开依据与本轮边界 |
+| --- | --- |
+| 对照图一、图二的资产 | 对确认为 AdsPixel 的对象，v24 SDK 声明节点字段 `id` 和 `owner_business`，以及业务自有像素和客户像素列表。可在受支持版本中只读比对同一业务编号和所有者。实际可见范围取决于身份和资产授权。[像素字段](https://github.com/facebook/facebook-python-business-sdk/blob/24.0.0/facebook_business/adobjects/adspixel.py#L25-L59) · [客户像素](https://github.com/facebook/facebook-python-business-sdk/blob/24.0.0/facebook_business/adobjects/business.py#L2105-L2123) · [自有像素](https://github.com/facebook/facebook-python-business-sdk/blob/24.0.0/facebook_business/adobjects/business.py#L3532-L3550) |
+| 01 分享和伙伴读取 | 项目已登记 `POST /{pixelId}/agencies` 和 `GET /{pixelId}/agencies?fields=id`。公开指南区分直接共享、加入既有请求与新建协议。伙伴列表命中只证明可见关系。写入时申请的 `permitted_tasks` 和实际授予 B 的任务分别取证；伙伴列表未命中时，待接受协议仍未知。[分享指南](https://developers.facebook.com/docs/business-management-apis/business-asset-management/guides/business-pixel-sharing/) · [SDK 伙伴读写](https://github.com/facebook/facebook-python-business-sdk/blob/24.0.0/facebook_business/adobjects/adspixel.py#L231-L279) |
+| 02 协议和权限 | 公开指南支持接收方管理员在官方 BM 查看待审请求，并列出对已知请求的 `POST /{requestId}`。所查像素指南未给出可独立枚举像素协议、核对完整资产清单及逐伙伴任务的整套读取契约。02 继续以 B 端界面取证。原先一次名为 `received_requests` 的读取返回业务错误码 10，只计为该次失败。[分享指南](https://developers.facebook.com/docs/business-management-apis/business-asset-management/guides/business-pixel-sharing/) · [SDK 人员读取](https://github.com/facebook/facebook-python-business-sdk/blob/24.0.0/facebook_business/adobjects/adspixel.py#L320-L339) |
+| 03 关联 | `GET /{pixelId}/shared_accounts` 可按 `business` 核对可见账户。项目固定取 `account_id` 与 C1 比对。分配使用同一资源的 POST。指南写例与 v24 SDK 的账户参数名不同，部署版本需核准；一次人工确认只对应一次写入。[SDK 账户读写](https://github.com/facebook/facebook-python-business-sdk/blob/24.0.0/facebook_business/adobjects/adspixel.py#L574-L623) · [分享指南](https://developers.facebook.com/docs/business-management-apis/business-asset-management/guides/business-pixel-sharing/) |
+
+**应用与资产授权。** 分享指南列出的应用权限为 `business_management`、`ads_management` 或 `ads_read`、`pages_read_engagement`、`pages_show_list`。指南沿用的应用访问等级现称 Marketing API Access Tier（Full access）。01 使用像素所有方有权操作该资产的系统用户。02 需要接收 BM 管理员的用户授权，指南列 `business_management` 或 `ads_management`。03 需要有权使用像素及目标账户的 BM 管理员授权，指南列 `business_management`、`ads_management` 或 `ads_read`。单个 GET 所需的最小充分权限须按身份和资产实测。广告投放与分析任务属于资产授权，单据中另行核对。[Meta 分享指南](https://developers.facebook.com/docs/business-management-apis/business-asset-management/guides/business-pixel-sharing/) · [Marketing API 权限等级更新](https://developers.facebook.com/documentation/ads-commerce/marketing-api/marketing-api-changelog)
+
+**部署版本。** 通用 Graph v24.0 的版本表列至 2028-02-18；Marketing API 的产品更新日志列 v24.0 至 2026-11-10，v25.0 至 2027-02-23。本轮保留项目基线。后续获授权的只读验证可选仍受支持、应用已获准使用的版本，并记录请求版本与实际服务版本；缺少后者时标未知。新增配置说明位于操作表以外，没有启用新的线上调用。[Graph 生命周期](https://developers.facebook.com/docs/graph-api/changelog/versions/) · [Marketing API 生命周期](https://developers.facebook.com/documentation/ads-commerce/marketing-api/marketing-api-changelog)
+
+**03 代码审查。** 在官方 Graph 适配器入口注入只读模拟响应。若账户列表的下一页链接明确标注另一 BM，当前实现仍使用该游标继续读取，随后把空末页归为「未关联」。实测共两次模拟读取。该类响应不能为分配提供写前证据。修复验收条件为在第一页发现 BM 冲突时返回读取失败、仅有一次模拟读取、业务状态保留「关联待核验」。[官方响应处理](../../extension/public-graph.mjs)
+
+### INV1 接收方原生界面复核（2026-11-28）
+
+`INV1-UI-03`。在唯一匹配的 Chrome 窗口内，配置按钮显示「fb蓝标」，当前 Meta Business Suite 标签位于「codex测试」标签组。接收方 `INV1.BM_B` 的数据集列表路径为 `/latest/settings/events_dataset_and_pixel`。页面可见一条标为「请求待处理」的行，右侧有 Details 入口。
+
+本次列表复核没有取得该行的业务编号、所有者或协议编号。该候选与 `INV1.P1` 的对应关系、接收方协议列表内容及逐像素权限均待核验。本次无网络样本，接口字段与分页形态均未知。[结构化观测](prototype-observations.json)

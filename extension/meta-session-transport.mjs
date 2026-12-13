@@ -1,12 +1,28 @@
 import { failure } from './contract-adapter.mjs';
 import { ensureMetaNetRules } from './net-rules.mjs';
 import { publicAcknowledgment, validatePublicInput } from './public-graph.mjs';
-import { logLiveWarning } from './session-diagnostics.mjs';
-
-const ADS_GRAPH_ORIGIN = 'https://adsmanager-graph.facebook.com';
-const BIZ_GRAPHQL_URL = 'https://business.facebook.com/api/graphql/';
-const numericId = value => typeof value === 'string' && /^\d+$/.test(value);
-const globalStops = new Set(['AUTH_MISSING', 'AUTH_EXPIRED', 'IDENTITY_UNVERIFIED', 'LOGIN_REQUIRED', 'SECURITY_CHALLENGE', 'RATE_LIMITED']);
+import { logLiveWarning, recordDiagnostic } from './session-diagnostics.mjs';
+import { computeJazoest } from './session-provider.mjs';
+import { runWithConcurrency } from './task-scheduler.mjs';
+import { createPixelAcceptTransport } from './transports/pixel-accept-transport.mjs';
+import {
+  ADS_GRAPH_ORIGIN,
+  BIZ_GRAPHQL_URL,
+  DIAGNOSTIC_META_CODES,
+  GLOBAL_STOP_CODES as globalStops,
+  RATE_LIMIT_CODES as rateLimitCodes,
+  SECURITY_REAUTH_CODE,
+  classifyMetaError,
+  detectAuthPageIssue,
+  hasReauthChallenge,
+  httpStop,
+  isFailureRecorded,
+  isNumericId as numericId,
+  normalizePageInfo,
+  normalizeTransportFailure,
+  parseJsonBody,
+  pickPriorityMetaError
+} from './transports/session-base.mjs';
 
 const accountStatusReasons = new Map([
   [2, '广告账户已停用'],
@@ -20,61 +36,25 @@ const accountStatusReasons = new Map([
   [202, '广告账户存在临时限制']
 ]);
 
-function withRetryAfter(result, response) {
-  const after = response?.headers?.get?.('Retry-After');
-  if (after) {
-    const time = /^\d+$/.test(after) ? Date.now() + 1000 * Number(after) : Date.parse(after);
-    if (Number.isFinite(time)) result.retryAt = time;
-  }
-  return result;
-}
-
-function httpStop(response, onAuthFailure) {
-  if (response.status === 429) return withRetryAfter(failure('RATE_LIMITED', '平台限流，请暂停操作'), response);
-  if (response.status === 401) {
-    onAuthFailure?.();
-    return failure('AUTH_EXPIRED', '当前 Facebook 会话授权已失效，请重新核验');
-  }
-  return null;
-}
-
-const rateLimitCodes = new Set([4, 17, 32, 613]);
-const diagnosticCodes = new Set([3, 10, 100, 190, 200, 803, 2635, ...rateLimitCodes]);
-
-function classifyMetaError(response, error, contract, onAuthFailure) {
-  const { code, error_subcode: subcode } = error;
-  if (code === 190) {
-    onAuthFailure();
-    return subcode === 459
-      ? failure('SECURITY_CHALLENGE', '当前身份需要完成平台安全验证')
-      : failure('AUTH_EXPIRED', '当前 Facebook 会话授权已失效，请重新核验');
-  }
-  if (rateLimitCodes.has(code)) {
-    return withRetryAfter(failure('RATE_LIMITED', '平台限流，请暂停操作'), response);
-  }
-  if (Number.isSafeInteger(code)) {
-    const exact = Number.isSafeInteger(subcode) ? contract.errors?.[`${code}.${subcode}`] : null;
-    const mapped = exact ?? contract.errors?.[code];
-    if (mapped?.code && mapped.message) return withRetryAfter(failure(mapped.code, mapped.message), response);
-  }
-  return contract.method === 'POST'
-    ? failure('ITEM_FAILED', '平台拒绝了该项操作')
-    : failure('READ_FAILED', '平台拒绝了本次读取');
-}
-
 async function readBusinessResponse(response, contract, operation, onAuthFailure) {
   function report(stage, issue, error) {
     const diagnostic = { operation, stage, status: response.status };
     const code = error?.code;
     const subcode = error?.error_subcode;
     const pair = Number.isSafeInteger(code) && Number.isSafeInteger(subcode) && `${code}.${subcode}`;
-    if (Number.isSafeInteger(code) && (diagnosticCodes.has(code) || contract.errors?.[code] || (pair && contract.errors?.[pair]))) {
+    if (Number.isSafeInteger(code) && (DIAGNOSTIC_META_CODES.has(code) || contract.errors?.[code] || (pair && contract.errors?.[pair]))) {
       diagnostic.code = code;
       if ((code === 190 && subcode === 459) || (pair && contract.errors?.[pair])) diagnostic.subcode = subcode;
     }
-    logLiveWarning(operation, diagnostic);
-    const ref = diagnostic.code === undefined ? '' : ' · ' + [diagnostic.code, diagnostic.subcode].filter(Number.isInteger).join('/');
-    return { ...issue, diagnostic, message: `${issue.message}（${operation} · ${stage} · HTTP ${response.status}${ref}）` };
+    logLiveWarning(operation, {
+      ...diagnostic,
+      channel: 'browser-session',
+      mode: 'live',
+      errorCode: issue.code,
+      throttled: issue.code === 'RATE_LIMITED',
+      ...(Number.isFinite(issue.retryAt) ? { retryAt: issue.retryAt } : {})
+    });
+    return { ...issue, diagnostic, message: issue.message };
   }
 
   const stop = httpStop(response, onAuthFailure);
@@ -82,14 +62,35 @@ async function readBusinessResponse(response, contract, operation, onAuthFailure
   const uncertain = () => contract.method === 'POST'
     ? failure('RESULT_UNKNOWN', '提交结果待核验')
     : failure('READ_FAILED', '读取失败，请重新核验');
-  let body;
+  let text;
   try {
-    body = parseJsonBody(await response.text());
+    text = await response.text();
   } catch {
     return report('invalid-response', uncertain());
   }
-  const errors = [body?.error, ...(Array.isArray(body?.errors) ? body.errors : [])].filter(Boolean);
-  const error = errors.find(item => item.code === 190) ?? errors.find(item => rateLimitCodes.has(item.code)) ?? errors[0];
+  let body;
+  try {
+    body = parseJsonBody(text);
+  } catch {
+    const authPageIssue = detectAuthPageIssue(response, text);
+    if (authPageIssue) {
+      if (authPageIssue.code !== 'RATE_LIMITED') onAuthFailure?.();
+      return report('auth-page', authPageIssue);
+    }
+    return report('invalid-response', uncertain());
+  }
+  const errors = [
+    body?.error,
+    ...(Array.isArray(body?.errors) ? body.errors : []),
+    ...(Array.isArray(body?.data?.errors) ? body.data.errors : [])
+  ].filter(Boolean);
+  if (errors.length === 0 && (body?.error_code === SECURITY_REAUTH_CODE || hasReauthChallenge(body))) {
+    errors.push({
+      code: body?.error_code ?? SECURITY_REAUTH_CODE,
+      challenge_type: body?.challenge_type ?? body?.error_data?.challenge_type
+    });
+  }
+  const error = pickPriorityMetaError(errors);
   if (error) {
     const result = report('response', classifyMetaError(response, error, contract, onAuthFailure), error);
     if (operation === 'readShareEvidence' && error.code === 100 && typeof error.message === 'string' &&
@@ -99,70 +100,10 @@ async function readBusinessResponse(response, contract, operation, onAuthFailure
     return result;
   }
   if (!response.ok) return report('http', uncertain());
+  if (body?.extensions?.is_final === false && (contract?.method === 'POST' || contract?.method === 'DELETE') && operation === 'sharePixel') {
+    return report('non-final', failure('RESULT_UNKNOWN', '响应未达到终态，提交结果待核验'));
+  }
   return { ok: true, data: body };
-}
-
-function parseJsonBody(text) {
-  const cleaned = typeof text === 'string' ? text.replace(/^\s*for\s*\(\s*;\s*;\s*\)\s*;\s*/, '') : '';
-  return JSON.parse(cleaned);
-}
-
-/**
- * Strictly follow Iron Rule #3 and V1-RETRO:
- * - Only page_info.has_next_page === true (or valid Graph paging.next + cursors.after) allows continuation.
- * - Corrupt or contradictory paging metadata yields has_next_page: undefined so callers never treat an
- *   incomplete read as a verified terminal page.
- */
-function normalizePageInfo(container, { expectedOrigin = ADS_GRAPH_ORIGIN, edgePath, businessId } = {}) {
-  if (edgePath && container?.paging && Object.hasOwn(container.paging, 'next')) {
-    const next = URL.parse(container.paging.next);
-    const after = container.paging.cursors?.after;
-    const businesses = next?.searchParams.getAll('business') ?? [];
-    if (!next || next.origin !== expectedOrigin || next.pathname !== edgePath ||
-        (businesses.length > 0 && (businesses.length !== 1 || businesses[0] !== businessId)) ||
-        typeof after !== 'string' || !after.trim() || next.searchParams.getAll('after').length !== 1 ||
-        next.searchParams.get('after') !== after ||
-        (Object.hasOwn(container,'page_info') && (container.page_info?.has_next_page !== true || container.page_info.end_cursor !== after))) {
-      return { has_next_page: undefined, end_cursor: null };
-    }
-  }
-  if (container && Object.hasOwn(container, 'page_info')) {
-    const info = container.page_info;
-    const cursor = typeof info?.end_cursor === 'string' && info.end_cursor.trim()
-      ? info.end_cursor
-      : null;
-    if (!info || typeof info !== 'object' || Array.isArray(info) || typeof info.has_next_page !== 'boolean') {
-      return { has_next_page: undefined, end_cursor: cursor };
-    }
-    return { has_next_page: info.has_next_page, end_cursor: cursor };
-  }
-  if (!container || !Object.hasOwn(container, 'paging')) {
-    return { has_next_page: false, end_cursor: null };
-  }
-  const paging = container.paging;
-  if (!paging || typeof paging !== 'object' || Array.isArray(paging)) {
-    return { has_next_page: undefined, end_cursor: null };
-  }
-  const after = typeof paging.cursors?.after === 'string' && paging.cursors.after.trim()
-    ? paging.cursors.after
-    : null;
-  if (!Object.hasOwn(paging, 'next')) {
-    return { has_next_page: false, end_cursor: after };
-  }
-  if (typeof paging.next !== 'string' || !paging.next) {
-    return { has_next_page: undefined, end_cursor: after };
-  }
-  let nextUrl;
-  try {
-    nextUrl = new URL(paging.next);
-  } catch {
-    return { has_next_page: undefined, end_cursor: after };
-  }
-  if (nextUrl.origin !== expectedOrigin || !after ||
-      (nextUrl.searchParams.has('after') && nextUrl.searchParams.get('after') !== after)) {
-    return { has_next_page: undefined, end_cursor: after };
-  }
-  return { has_next_page: true, end_cursor: after };
 }
 
 function mapAssetType(rawType) {
@@ -188,13 +129,22 @@ function permissionsFromGrant(grant) {
   return { advertise: tasks.includes('ADVERTISE'), analyzeEvents: tasks.includes('ANALYZE') };
 }
 
-function extractAdAccountBusinessId(row) {
-  if (numericId(row?.account_id)) return row.account_id;
-  if (numericId(row?.legacy_account_id)) return row.legacy_account_id;
-  if (numericId(row?.business_object_ui_id)) return row.business_object_ui_id;
-  const actMatch = typeof row?.id === 'string' ? /^act_(\d+)$/.exec(row.id) : null;
-  if (actMatch) return actMatch[1];
+function toNumericBusinessId(value) {
+  if (numericId(value)) return value;
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return String(value);
   return null;
+}
+
+function extractAdAccountBusinessId(row) {
+  const candidates = [
+    toNumericBusinessId(row?.account_id),
+    toNumericBusinessId(row?.legacy_account_id),
+    toNumericBusinessId(row?.business_object_ui_id),
+    typeof row?.id === 'string' ? (/^act_(\d+)$/.exec(row.id)?.[1] ?? null) : null
+  ].filter(Boolean);
+  if (!candidates.length) return null;
+  const unique = [...new Set(candidates)];
+  return unique.length === 1 ? unique[0] : null;
 }
 
 function normalizeAgreementStatus(raw) {
@@ -208,14 +158,19 @@ function normalizeAgreementStatus(raw) {
 function buildPath(parts, params) {
   const resolved = [];
   for (const part of parts) {
+    let invalid = false;
     const substituted = part.replace(/\{(\w+)\}/g, (_, key) => {
       const val = params[key];
-      if (!numericId(val)) throw Object.assign(new Error('业务编号无效'), { failure: failure('INVALID_INPUT', '业务编号无效') });
+      if (!numericId(val)) {
+        invalid = true;
+        return '';
+      }
       return val;
     });
+    if (invalid) return failure('INVALID_INPUT', '业务编号无效');
     resolved.push(substituted);
   }
-  return resolved;
+  return { ok: true, data: resolved };
 }
 
 function resolveScopeError(operation, input, context, currentUserId) {
@@ -240,14 +195,125 @@ function resolveScopeError(operation, input, context, currentUserId) {
   return null;
 }
 
-export function createMetaSessionTransport({ sessionProvider, fetchImpl = globalThis.fetch } = {}) {
+function cleanBizValue(value) {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  return trimmed && trimmed !== 'undefined' ? trimmed : '';
+}
+
+export function buildBizGraphqlRequest({ friendlyName, docId, query, variables, accountId, bmId, crn, dtsg, reqSeq = '1' } = {}) {
+  const cleanFriendlyName = cleanBizValue(friendlyName);
+  if (!cleanFriendlyName) {
+    return failure('CONTRACT_UNCONFIGURED', '缺少 GraphQL 操作标识');
+  }
+  if (bmId !== undefined && bmId !== null && bmId !== '' && !numericId(bmId)) {
+    return failure('INVALID_INPUT', '业务编号无效');
+  }
+  if (!numericId(accountId)) {
+    return failure('IDENTITY_UNVERIFIED', '当前账号或操作环境已变更，请重新核验');
+  }
+  const validDtsg = cleanBizValue(dtsg?.fbDtsg);
+  const validLsd = cleanBizValue(dtsg?.lsd);
+  if (!validDtsg || !validLsd) {
+    return failure('AUTH_EXPIRED', '缺少 fb_dtsg 或 lsd 会话校验参数，请刷新 Facebook 登录态');
+  }
+  const body = new URLSearchParams();
+  body.set('av', accountId);
+  body.set('__user', accountId);
+  body.set('__a', '1');
+  body.set('__req', cleanBizValue(String(reqSeq)) || '1');
+  body.set('__comet_req', '1');
+  body.set('server_timestamps', 'true');
+  if (numericId(bmId)) body.set('__bid', bmId);
+  const cleanCrn = cleanBizValue(crn);
+  if (cleanCrn) body.set('__crn', cleanCrn);
+  for (const [paramName, rawValue] of [
+    ['__hs', dtsg?.hs],
+    ['__rev', dtsg?.rev],
+    ['__spin_r', dtsg?.spinR],
+    ['__spin_b', dtsg?.spinB],
+    ['__spin_t', dtsg?.spinT]
+  ]) {
+    const clean = cleanBizValue(rawValue);
+    if (clean) body.set(paramName, clean);
+  }
+  body.set('fb_dtsg', validDtsg);
+  body.set('lsd', validLsd);
+  body.set('jazoest', computeJazoest(validDtsg));
+  body.set('fb_api_caller_class', 'RelayModern');
+  body.set('fb_api_req_friendly_name', cleanFriendlyName);
+  const cleanDocId = cleanBizValue(docId);
+  if (cleanDocId) body.set('doc_id', cleanDocId);
+  const cleanQuery = cleanBizValue(query);
+  if (cleanQuery) body.set('q', cleanQuery);
+  if (variables !== undefined) body.set('variables', JSON.stringify(variables));
+  return {
+    ok: true,
+    data: {
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+        'X-FB-LSD': validLsd,
+        'X-FB-Friendly-Name': cleanFriendlyName
+      },
+      body
+    }
+  };
+}
+
+export function createMetaSessionTransport({ sessionProvider, fetchImpl = globalThis.fetch, now = Date.now } = {}) {
   if (!sessionProvider) throw new Error('sessionProvider is required');
   // A caller can reuse its cancellation signal for parallel operations. Each
   // dispatch therefore binds its own signal to the identity it verified.
   const requestIdentities = new WeakMap();
   let verificationAttempt = 0;
+  let bizReqSeq = 0;
   let verifiedIdentity = null;
   const revision = () => sessionProvider.getSessionRevision?.() ?? 0;
+
+  const BIZ_CACHE_TTL_MS = 30_000;
+  const BANNER_CONCURRENCY = 3;
+  const datasetCache = new Map();
+  const datasetInflight = new Map();
+  const bannerCache = new Map();
+  const bannerInflight = new Map();
+
+  function clearSessionCaches() {
+    datasetCache.clear();
+    datasetInflight.clear();
+    bannerCache.clear();
+    bannerInflight.clear();
+  }
+
+  function invalidateBmCaches(bmIds) {
+    const targets = (Array.isArray(bmIds) ? bmIds : [bmIds]).filter(numericId);
+    if (targets.length === 0) return;
+    for (const bmId of targets) {
+      const dsSuffix = `:${bmId}`;
+      for (const key of [...datasetCache.keys()]) {
+        if (key.endsWith(dsSuffix)) datasetCache.delete(key);
+      }
+      for (const key of [...datasetInflight.keys()]) {
+        if (key.endsWith(dsSuffix)) datasetInflight.delete(key);
+      }
+      const bannerToken = `:${bmId}:`;
+      for (const key of [...bannerCache.keys()]) {
+        if (key.includes(bannerToken)) bannerCache.delete(key);
+      }
+      for (const key of [...bannerInflight.keys()]) {
+        if (key.includes(bannerToken)) bannerInflight.delete(key);
+      }
+    }
+  }
+
+  function cloneCollected(collected) {
+    return {
+      ...collected,
+      rows: collected.rows.map(row => ({
+        ...row,
+        owningBusiness: { ...row.owningBusiness }
+      }))
+    };
+  }
 
   async function identityError(signal) {
     const bound = requestIdentities.get(signal);
@@ -288,28 +354,30 @@ export function createMetaSessionTransport({ sessionProvider, fetchImpl = global
   async function callAdsGraph({ apiVersion, path, method = 'GET', params = {}, token, signal, contract, onAuthFailure, operation = contract.operation, edgeParentId }) {
     if (signal?.aborted) return failure('IDENTITY_UNVERIFIED', '操作环境已切换');
     const url = new URL([apiVersion, ...path].join('/'), ADS_GRAPH_ORIGIN);
-    const search = new URLSearchParams();
+    const body = new URLSearchParams();
     for (const [key, value] of Object.entries(params)) {
       if (value !== undefined && value !== null) {
-        search.set(key, typeof value === 'object' ? JSON.stringify(value) : String(value));
+        const serialized = typeof value === 'object' ? JSON.stringify(value) : String(value);
+        if (method === 'GET' && edgeParentId && (key === 'after' || key === 'business')) {
+          url.searchParams.set(key, serialized);
+        } else {
+          body.set(key, serialized);
+        }
       }
     }
-    search.set('suppress_http_code', '1');
-    search.set('locale', 'en_US');
+    if (method === 'GET') body.set('method', 'get');
+    body.set('suppress_http_code', '1');
+    body.set('locale', 'en_US');
+    body.set('access_token', token);
     const init = {
-      method,
-      headers: { Authorization: 'Bearer ' + token },
-      credentials: 'omit',
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+      body,
+      credentials: 'include',
       cache: 'no-store',
       redirect: 'error',
       signal
     };
-    if (method === 'GET') {
-      url.search = search.toString();
-    } else {
-      init.headers['Content-Type'] = 'application/x-www-form-urlencoded;charset=UTF-8';
-      init.body = search;
-    }
     const changed = await identityError(signal);
     if (changed) return changed;
     const stop = requestIdentities.get(signal).beforeSend();
@@ -320,31 +388,44 @@ export function createMetaSessionTransport({ sessionProvider, fetchImpl = global
     if (!result.ok || !edgeParentId) return result;
     // An edge body normally has no parent id. Bind it to the final response path and cursor.
     const finalUrl = URL.parse(response.url);
+    const finalParentId = finalUrl?.pathname.split('/').at(-2);
     if (!finalUrl || finalUrl.origin !== url.origin || finalUrl.pathname !== url.pathname ||
-        ['after','business'].some(key => finalUrl.searchParams.getAll(key).length !== url.searchParams.getAll(key).length ||
+        finalParentId !== edgeParentId ||
+        ['after', 'business'].some(key => finalUrl.searchParams.getAll(key).length !== url.searchParams.getAll(key).length ||
           finalUrl.searchParams.get(key) !== url.searchParams.get(key)) ||
-        (Object.hasOwn(result.data ?? {},'id') && result.data.id !== edgeParentId)) {
+        (Object.hasOwn(result.data ?? {}, 'id') && result.data.id !== edgeParentId)) {
       return failure('READ_FAILED', '清单核验 · 当前页的所属资产、读取范围或游标无法核实');
     }
-    return { ...result, edgeParentId: finalUrl.pathname.split('/').at(-2) };
+    return { ...result, edgeParentId: finalParentId };
   }
 
-  async function callBizGraphql({ friendlyName, docId, query, variables, signal, contract, onAuthFailure, operation = contract.operation }) {
+  async function callBizGraphql({ friendlyName, docId, query, variables, bmId, crn, signal, contract, onAuthFailure, operation = contract.operation }) {
+    if (!cleanBizValue(friendlyName)) {
+      return failure('CONTRACT_UNCONFIGURED', '缺少 GraphQL 操作标识');
+    }
+    if (bmId !== undefined && bmId !== null && bmId !== '' && !numericId(bmId)) {
+      return failure('INVALID_INPUT', '业务编号无效');
+    }
     const dtsgRes = typeof sessionProvider.getDtsgTokens === 'function'
-      ? await sessionProvider.getDtsgTokens({ signal })
+      ? await sessionProvider.getDtsgTokens({ ...(numericId(bmId) ? { bmId } : {}), signal })
       : await sessionProvider.getWebSession({ signal });
-    if (!dtsgRes.ok) return dtsgRes;
-    const { fbDtsg, lsd, jazoest } = dtsgRes.data;
-    if (!fbDtsg) return failure('AUTH_EXPIRED', '缺少 fb_dtsg 会话校验参数，请刷新 Facebook 登录态');
-    const bodyParams = new URLSearchParams();
-    bodyParams.set('fb_dtsg', fbDtsg);
-    if (lsd) bodyParams.set('lsd', lsd);
-    if (jazoest) bodyParams.set('jazoest', jazoest);
-    bodyParams.set('fb_api_caller_class', 'RelayModern');
-    bodyParams.set('fb_api_req_friendly_name', friendlyName);
-    if (docId) bodyParams.set('doc_id', docId);
-    if (query) bodyParams.set('q', query);
-    if (variables !== undefined) bodyParams.set('variables', JSON.stringify(variables));
+    if (!dtsgRes.ok) {
+      return dtsgRes.code === 'AUTH_MISSING'
+        ? failure('AUTH_EXPIRED', '缺少 fb_dtsg 或 lsd 会话校验参数，请刷新 Facebook 登录态')
+        : dtsgRes;
+    }
+    const built = buildBizGraphqlRequest({
+      friendlyName,
+      docId,
+      query,
+      variables,
+      accountId: requestIdentities.get(signal)?.accountId,
+      bmId,
+      crn,
+      dtsg: dtsgRes.data,
+      reqSeq: (++bizReqSeq).toString(36)
+    });
+    if (!built.ok) return built;
     const changed = await identityError(signal);
     if (changed) return changed;
     const stop = requestIdentities.get(signal).beforeSend();
@@ -355,8 +436,8 @@ export function createMetaSessionTransport({ sessionProvider, fetchImpl = global
       cache: 'no-store',
       redirect: 'error',
       signal,
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
-      body: bodyParams
+      headers: built.data.headers,
+      body: built.data.body
     });
     if (signal?.aborted) return failure('IDENTITY_UNVERIFIED', '操作环境已切换');
     return readBusinessResponse(response, contract, operation, onAuthFailure);
@@ -373,7 +454,7 @@ export function createMetaSessionTransport({ sessionProvider, fetchImpl = global
         path: ['me', 'businesses'],
         method: 'GET',
         params: {
-          fields: 'partner_relationships.limit(100){id},name,id,verification_status,sharing_eligibility_status,permitted_roles',
+          fields: 'name,id,verification_status,sharing_eligibility_status,permitted_roles',
           limit: '700',
           ...(after ? { after } : {})
         },
@@ -398,11 +479,16 @@ export function createMetaSessionTransport({ sessionProvider, fetchImpl = global
           permittedRoles: Array.isArray(entry.permitted_roles) ? entry.permitted_roles : []
         });
       }
-      const pageInfo = normalizePageInfo(res.data);
+      const pageInfo = normalizePageInfo(res.data, { seenCursors });
       if (pageInfo.has_next_page === undefined) {
-        throw new Error('Incomplete businesses paging metadata');
+        return normalizeTransportFailure({
+          operation: 'fetchVisibleBusinesses',
+          stage: 'invalid-paging',
+          code: 'READ_FAILED',
+          message: '读取商务管理平台列表失败 · 分页信息不完整或游标重复'
+        });
       }
-      if (pageInfo.has_next_page !== true || seenCursors.has(pageInfo.end_cursor)) break;
+      if (pageInfo.has_next_page !== true) break;
       seenCursors.add(pageInfo.end_cursor);
       after = pageInfo.end_cursor;
     }
@@ -529,16 +615,45 @@ export function createMetaSessionTransport({ sessionProvider, fetchImpl = global
       onAuthFailure
     });
     if (!res.ok) return res;
-    if (!Array.isArray(res.data?.data)) throw new Error('Invalid pixel list');
+    if (!Array.isArray(res.data?.data)) {
+      return normalizeTransportFailure({
+        operation: 'listPixels',
+        stage: 'invalid-response',
+        code: 'READ_FAILED',
+        message: '读取像素列表失败 · 响应缺少像素清单'
+      });
+    }
     const items = res.data.data
       .filter(row => numericId(row?.id))
-      .map(row => ({
-        businessId: row.id,
-        name: typeof row.name === 'string' ? row.name : '',
-        assetType: 'pixel'
-      }));
+      .map(row => {
+        const ownerBmId = numericId(row?.owner_business?.id) ? row.owner_business.id : '';
+        const ownerBmName = typeof row?.owner_business?.name === 'string' ? row.owner_business.name.trim() : '';
+        const item = {
+          businessId: row.id,
+          name: typeof row.name === 'string' ? row.name : '',
+          assetType: 'pixel',
+          pixelSourceEdge: isClient ? 'client' : 'owned',
+          ...(ownerBmId ? { ownerBmId } : {}),
+          ...(ownerBmName ? { ownerBmName } : {})
+        };
+        if (Array.isArray(row.permitted_tasks)) {
+          item.permittedTasks = row.permitted_tasks
+            .filter(task => typeof task === 'string' && task.trim())
+            .map(task => task.trim());
+        }
+        return item;
+      });
     const rawPage = normalizePageInfo(res.data);
     if (rawPage.has_next_page === undefined) {
+      recordDiagnostic({
+        operation: 'listPixels',
+        stage: 'invalid-paging',
+        channel: 'browser-session',
+        mode: 'live',
+        errorCode: 'READ_FAILED',
+        itemCount: items.length,
+        ok: false
+      });
       return { ok: true, data: { items, page_info: { has_next_page: undefined, end_cursor: rawPage.end_cursor } } };
     }
     if (!isClient) {
@@ -608,12 +723,35 @@ export function createMetaSessionTransport({ sessionProvider, fetchImpl = global
       if (!res.ok) return res;
       const owned = res.data?.owned_ad_accounts;
       const client = res.data?.client_ad_accounts;
-      if (owned !== undefined && !Array.isArray(owned?.data)) throw new Error('Invalid owned_ad_accounts');
-      if (client !== undefined && !Array.isArray(client?.data)) throw new Error('Invalid client_ad_accounts');
+      if (owned !== undefined && !Array.isArray(owned?.data)) {
+        return normalizeTransportFailure({
+          operation: 'listAdAccounts',
+          stage: 'invalid-response',
+          code: 'READ_FAILED',
+          message: '读取广告账户列表失败 · owned_ad_accounts 格式无效'
+        });
+      }
+      if (client !== undefined && !Array.isArray(client?.data)) {
+        return normalizeTransportFailure({
+          operation: 'listAdAccounts',
+          stage: 'invalid-response',
+          code: 'READ_FAILED',
+          message: '读取广告账户列表失败 · client_ad_accounts 格式无效'
+        });
+      }
       const items = [...mapAccounts(owned?.data), ...mapAccounts(client?.data)];
       const ownedPage = owned ? normalizePageInfo(owned) : { has_next_page: false, end_cursor: null };
       const clientPage = client ? normalizePageInfo(client) : { has_next_page: false, end_cursor: null };
       if (ownedPage.has_next_page === undefined || clientPage.has_next_page === undefined) {
+        recordDiagnostic({
+          operation: 'listAdAccounts',
+          stage: 'invalid-paging',
+          channel: 'browser-session',
+          mode: 'live',
+          errorCode: 'READ_FAILED',
+          itemCount: items.length,
+          ok: false
+        });
         return {
           ok: true,
           data: {
@@ -659,10 +797,26 @@ export function createMetaSessionTransport({ sessionProvider, fetchImpl = global
       onAuthFailure
     });
     if (!res.ok) return res;
-    if (!Array.isArray(res.data?.data)) throw new Error('Invalid ad account page');
+    if (!Array.isArray(res.data?.data)) {
+      return normalizeTransportFailure({
+        operation: 'listAdAccounts',
+        stage: 'invalid-response',
+        code: 'READ_FAILED',
+        message: '读取广告账户列表失败 · 分页数据无效'
+      });
+    }
     const items = mapAccounts(res.data.data);
     const currentPage = normalizePageInfo(res.data);
     if (currentPage.has_next_page === undefined) {
+      recordDiagnostic({
+        operation: 'listAdAccounts',
+        stage: 'invalid-paging',
+        channel: 'browser-session',
+        mode: 'live',
+        errorCode: 'READ_FAILED',
+        itemCount: items.length,
+        ok: false
+      });
       return {
         ok: true,
         data: {
@@ -728,308 +882,1464 @@ export function createMetaSessionTransport({ sessionProvider, fetchImpl = global
     };
   }
 
+  function isPlainObject(value) {
+    return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+  }
+
+  function trimStringId(value) {
+    if (typeof value !== 'string') return null;
+    const trimmed = value.trim();
+    return trimmed || null;
+  }
+
+  function extractBizPartnersScripts(html) {
+    const payloads = [];
+    if (typeof html !== 'string' || !html) return payloads;
+    const scriptRe = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
+    for (const match of html.matchAll(scriptRe)) {
+      const attrs = match[1] || '';
+      const isJsonType = /\btype\s*=\s*(?:"application\/json"|'application\/json'|application\/json\b)/i.test(attrs);
+      const isDataSjs = /\bdata-sjs(?:\s*=|\s|>|$)/i.test(attrs);
+      if (!isJsonType || !isDataSjs) continue;
+      const body = (match[2] || '').trim();
+      if (!body) continue;
+      try {
+        payloads.push(JSON.parse(body));
+      } catch {
+        // Ignore unparseable script blocks without leaking raw HTML.
+      }
+    }
+    return payloads;
+  }
+
+  function parsePartnerPartition(partition, key, targetBmId) {
+    const agencies = partition?.partner_agencies;
+    if (!isPlainObject(agencies) || !Array.isArray(agencies.edges) ||
+        !isPlainObject(agencies.page_info) || typeof agencies.page_info.has_next_page !== 'boolean') {
+      return { seen: true, hit: false, complete: false, invalid: true, targetConflict: false };
+    }
+    let hit = false;
+    let invalid = false;
+    let targetConflict = false;
+    for (const edge of agencies.edges) {
+      const edgeNode = edge?.node;
+      const perm = edgeNode?.asset_assigned_permissions;
+      const permAgencyId = trimStringId(perm?.agency_business?.id);
+      const nodeId = trimStringId(edgeNode?.id);
+      if (permAgencyId && nodeId && permAgencyId !== nodeId) {
+        invalid = true;
+        if (permAgencyId === targetBmId || nodeId === targetBmId) targetConflict = true;
+        continue;
+      }
+      const partnerId = permAgencyId ?? nodeId;
+      if (!numericId(partnerId)) {
+        invalid = true;
+        continue;
+      }
+      if (partnerId === targetBmId) {
+        const isPendingType = perm?.__typename === 'BusinessAssetPartnerAssignedPermissionsPendingPartner';
+        if (key === 'pendingPartners') {
+          if (!isPendingType || permAgencyId !== targetBmId) {
+            targetConflict = true;
+            invalid = true;
+          } else {
+            hit = true;
+          }
+        } else if (isPendingType) {
+          targetConflict = true;
+          invalid = true;
+        } else {
+          hit = true;
+        }
+      }
+    }
+    return {
+      seen: true,
+      hit,
+      complete: agencies.page_info.has_next_page === false && !invalid,
+      invalid,
+      targetConflict
+    };
+  }
+
+  function isPreloaderKey(value) {
+    return typeof value === 'string' && /(?:^adp_|RelayPreloader)/i.test(value);
+  }
+
+  function extractRelayPreloaderMap(payloads) {
+    const map = new Map();
+    const record = (key, vars) => {
+      if (!isPreloaderKey(key) || !isPlainObject(vars)) return;
+      let entry = map.get(key);
+      if (!entry) {
+        entry = { bmIds: new Set(), assetIds: new Set(), nodeIds: new Set() };
+        map.set(key, entry);
+      }
+      for (const raw of [vars.businessID, vars.business_id, vars.businessId]) {
+        const id = trimStringId(raw);
+        if (id) entry.bmIds.add(id);
+      }
+      for (const raw of [
+        vars.assetID,
+        vars.asset_id,
+        vars.selected_asset_id,
+        vars.businessObjectID,
+        vars.business_object_id,
+        vars.objectID
+      ]) {
+        const id = trimStringId(raw);
+        if (id) entry.assetIds.add(id);
+      }
+      const nodeId = trimStringId(vars.id);
+      if (nodeId) entry.nodeIds.add(nodeId);
+    };
+
+    function scan(node) {
+      if (Array.isArray(node)) {
+        const keys = node.filter(isPreloaderKey);
+        if (keys.length) {
+          for (const item of node) {
+            if (!isPlainObject(item)) continue;
+            const vars = item.variables ?? item.params;
+            if (isPlainObject(vars)) {
+              for (const k of keys) record(k, vars);
+            }
+          }
+        }
+        for (const item of node) scan(item);
+        return;
+      }
+      if (!isPlainObject(node)) return;
+      const ownKey = node.preloaderID ?? node.preloader_id;
+      if (isPreloaderKey(ownKey) && isPlainObject(node.variables ?? node.params)) {
+        record(ownKey, node.variables ?? node.params);
+      }
+      for (const [k, v] of Object.entries(node)) {
+        if (isPreloaderKey(k) && isPlainObject(v) && isPlainObject(v.variables ?? v.params)) {
+          record(k, v.variables ?? v.params);
+        }
+        scan(v);
+      }
+    }
+
+    for (const payload of payloads) scan(payload);
+    return map;
+  }
+
+  function parseBizPartnersHtml(html, { sourceBmId, objId, pixelId, targetBmId, urlAnchored = false }) {
+    const payloads = extractBizPartnersScripts(html);
+    const preloaderMap = extractRelayPreloaderMap(payloads);
+    const partitionKeys = ['fullControlPartners', 'partialAccessPartners', 'pendingPartners'];
+    const state = {
+      conflict: false,
+      policyPassed: null,
+      partitions: {
+        fullControlPartners: { seen: false, hit: false, complete: false, invalid: false },
+        partialAccessPartners: { seen: false, hit: false, complete: false, invalid: false },
+        pendingPartners: { seen: false, hit: false, complete: false, invalid: false }
+      }
+    };
+
+    const collectAnchors = (candidates) => candidates.map(trimStringId).filter(Boolean);
+
+    function applyPreloaderEntry(entry, scope) {
+      if (!entry) return scope;
+      for (const id of entry.bmIds) {
+        if (id !== sourceBmId) return null;
+      }
+      for (const id of entry.assetIds) {
+        if (id !== objId) return null;
+      }
+      for (const id of entry.nodeIds) {
+        if (id !== sourceBmId && id !== objId) return null;
+      }
+      return {
+        ...scope,
+        bmMatched: scope.bmMatched || entry.bmIds.has(sourceBmId) || entry.nodeIds.has(sourceBmId),
+        assetMatched: scope.assetMatched || entry.assetIds.has(objId) || entry.nodeIds.has(objId)
+      };
+    }
+
+    function walk(node, scope) {
+      if (Array.isArray(node)) {
+        let arrayScope = scope;
+        for (const item of node) {
+          if (isPreloaderKey(item) && preloaderMap.has(item)) {
+            arrayScope = applyPreloaderEntry(preloaderMap.get(item), arrayScope);
+            if (!arrayScope) return;
+          }
+        }
+        for (const item of node) walk(item, arrayScope);
+        return;
+      }
+      if (!isPlainObject(node)) return;
+
+      let currentScope = scope;
+      const ownPreloader = node.preloaderID ?? node.preloader_id;
+      if (isPreloaderKey(ownPreloader) && preloaderMap.has(ownPreloader)) {
+        currentScope = applyPreloaderEntry(preloaderMap.get(ownPreloader), currentScope);
+        if (!currentScope) return;
+      }
+
+      const businessContainerId = Object.hasOwn(node, 'canViewAllBusinessAssets') ? trimStringId(node.id) : null;
+      const frameBmIds = collectAnchors([
+        node.variables?.businessID,
+        node.variables?.business_id,
+        node.variables?.businessId,
+        node.params?.businessID,
+        node.params?.business_id,
+        node.business?.id,
+        node.business_context?.id,
+        node.owning_business?.id,
+        node.owningBusiness?.id,
+        node.business_id,
+        node.businessID,
+        businessContainerId
+      ]);
+      if (frameBmIds.some(id => id !== sourceBmId)) return;
+
+      const frameAssetIds = collectAnchors([
+        node.variables?.assetID,
+        node.variables?.asset_id,
+        node.variables?.selected_asset_id,
+        node.variables?.businessObjectID,
+        node.variables?.business_object_id,
+        node.params?.assetID,
+        node.params?.asset_id
+      ]);
+      if (frameAssetIds.some(id => id !== objId)) return;
+
+      const nextScope = {
+        ...currentScope,
+        bmMatched: currentScope.bmMatched || frameBmIds.length > 0,
+        assetMatched: currentScope.assetMatched || frameAssetIds.length > 0
+      };
+
+      const hasPolicy = Object.hasOwn(node, 'can_viewer_assign_to_agency_business_result');
+      const hasPartition = partitionKeys.some(key => Object.hasOwn(node, key));
+      if (hasPolicy || hasPartition) {
+        const nodeAssetIds = collectAnchors([node.id, node.business_object_id, node.assetID]);
+        const nodeBmIds = collectAnchors([
+          node.owning_business?.id,
+          node.owningBusiness?.id,
+          node.business?.id,
+          node.business_id,
+          node.businessID
+        ]);
+        const wrongTypename = typeof node.__typename === 'string' &&
+          ['AdAccount', 'Page', 'Business', 'User'].includes(node.__typename);
+        const assetValid = !wrongTypename &&
+          nodeAssetIds.every(id => id === objId) &&
+          (nodeAssetIds.length > 0 || nextScope.assetMatched || (urlAnchored && nextScope.inCanViewAllAssets));
+        const bmValid = nodeBmIds.every(id => id === sourceBmId) &&
+          (nodeBmIds.length > 0 || nextScope.bmMatched || urlAnchored);
+
+        if (assetValid && bmValid) {
+          if (hasPolicy) {
+            const policy = node.can_viewer_assign_to_agency_business_result;
+            if (policy !== null && policy !== undefined) {
+              if (!isPlainObject(policy) || typeof policy.did_pass_policy !== 'boolean') {
+                state.conflict = true;
+              } else if (state.policyPassed !== null && state.policyPassed !== policy.did_pass_policy) {
+                state.conflict = true;
+              } else {
+                state.policyPassed = policy.did_pass_policy;
+              }
+            }
+          }
+          for (const key of partitionKeys) {
+            if (!Object.hasOwn(node, key)) continue;
+            const parsed = parsePartnerPartition(node[key], key, targetBmId);
+            if (parsed.targetConflict) state.conflict = true;
+            const prev = state.partitions[key];
+            if (!prev.seen) {
+              state.partitions[key] = {
+                seen: true,
+                hit: parsed.hit,
+                complete: parsed.complete,
+                invalid: parsed.invalid
+              };
+            } else if (prev.hit !== parsed.hit || prev.complete !== parsed.complete || prev.invalid || parsed.invalid) {
+              state.conflict = true;
+            }
+          }
+        }
+      }
+
+      const skipKeys = new Set([
+        'variables',
+        'params',
+        'can_viewer_assign_to_agency_business_result',
+        ...partitionKeys
+      ]);
+      for (const [key, value] of Object.entries(node)) {
+        if (skipKeys.has(key)) continue;
+        const childScope = key === 'canViewAllBusinessAssets'
+          ? { ...nextScope, inCanViewAllAssets: true }
+          : nextScope;
+        walk(value, childScope);
+      }
+    }
+
+    for (const payload of payloads) {
+      walk(payload, { bmMatched: false, assetMatched: false, inCanViewAllAssets: false });
+    }
+
+    const { fullControlPartners: full, partialAccessPartners: partial, pendingPartners: pending } = state.partitions;
+    const hitCount = [full.hit, partial.hit, pending.hit].filter(Boolean).length;
+    if (state.conflict || hitCount > 1) {
+      return failure('READ_FAILED', '伙伴核验 · 伙伴分区数据存在冲突，已保守阻断');
+    }
+    if (pending.hit) {
+      return {
+        ok: true,
+        data: {
+          sourceBmId,
+          targetBmId,
+          pixelId,
+          agencyListed: true,
+          permissions: {},
+          pendingAgreement: {
+            agreementId: pixelId,
+            sourceBmId,
+            targetBmId,
+            status: 'pending',
+            pixelIds: [pixelId]
+          }
+        }
+      };
+    }
+    if (full.hit) {
+      return {
+        ok: true,
+        data: {
+          sourceBmId,
+          targetBmId,
+          pixelId,
+          agencyListed: true,
+          permissions: { advertise: true, analyzeEvents: true }
+        }
+      };
+    }
+    if (partial.hit) {
+      return {
+        ok: true,
+        data: {
+          sourceBmId,
+          targetBmId,
+          pixelId,
+          agencyListed: true,
+          permissions: {}
+        }
+      };
+    }
+    if (full.seen && full.complete && !full.invalid &&
+        partial.seen && partial.complete && !partial.invalid &&
+        pending.seen && pending.complete && !pending.invalid) {
+      return {
+        ok: true,
+        data: {
+          sourceBmId,
+          targetBmId,
+          pixelId,
+          agencyListed: false,
+          permissions: { advertise: false, analyzeEvents: false },
+          pendingAgreement: null,
+          ...(state.policyPassed === false ? { uiPolicyBlocked: true } : {})
+        }
+      };
+    }
+    const parseDiagnostic = {
+      operation: 'readShareEvidence.partnersParse',
+      stage: 'incomplete',
+      scriptsCount: payloads.length,
+      hasPolicy: state.policyPassed !== null,
+      fullSeen: full.seen,
+      partialSeen: partial.seen,
+      pendingSeen: pending.seen
+    };
+    logLiveWarning('readShareEvidence.partnersParse', {
+      stage: `incomplete:scripts=${parseDiagnostic.scriptsCount}:policy=${parseDiagnostic.hasPolicy ? 1 : 0}:full=${parseDiagnostic.fullSeen ? 1 : 0}:partial=${parseDiagnostic.partialSeen ? 1 : 0}:pending=${parseDiagnostic.pendingSeen ? 1 : 0}`,
+      channel: 'browser-session',
+      mode: 'live',
+      errorCode: 'READ_FAILED',
+      scriptsCount: parseDiagnostic.scriptsCount,
+      hasPolicy: parseDiagnostic.hasPolicy,
+      fullSeen: parseDiagnostic.fullSeen,
+      partialSeen: parseDiagnostic.partialSeen,
+      pendingSeen: parseDiagnostic.pendingSeen
+    });
+    return {
+      ...failure('READ_FAILED', '伙伴核验 · 伙伴分区信息不完整或存在未读续页，权限待核验'),
+      diagnostic: parseDiagnostic
+    };
+  }
+
+  async function fetchBizPartnersPage({ sourceBmId, objId, contract, signal, onAuthFailure }) {
+    const pathParts = Array.isArray(contract?.path) ? contract.path : [];
+    if (!pathParts.length) return failure('CONTRACT_UNCONFIGURED', '缺少合作伙伴页路径契约');
+    const url = new URL('/' + pathParts.join('/'), 'https://business.facebook.com');
+    url.searchParams.set('business_id', sourceBmId);
+    url.searchParams.set('selected_asset_id', objId);
+    url.searchParams.set('selected_asset_type', 'events-dataset-new');
+    url.searchParams.set('detail_view_tab', 'PARTNERS');
+
+    const changedBefore = await identityError(signal);
+    if (changedBefore) return changedBefore;
+    const stop = requestIdentities.get(signal).beforeSend();
+    if (stop) return stop;
+
+    const response = await fetchImpl(url, {
+      method: 'GET',
+      headers: {
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
+      },
+      credentials: 'include',
+      cache: 'no-store',
+      redirect: 'follow',
+      signal
+    });
+    if (signal?.aborted) return failure('IDENTITY_UNVERIFIED', '操作环境已切换');
+    const stopHttp = httpStop(response, onAuthFailure);
+    if (stopHttp) return stopHttp;
+
+    const prelimIssue = detectAuthPageIssue(response, '');
+    let parsedFinalUrl = null;
+    if (response?.url) {
+      parsedFinalUrl = URL.parse(response.url);
+      if (!parsedFinalUrl || parsedFinalUrl.protocol !== 'https:' || parsedFinalUrl.username || parsedFinalUrl.password) {
+        onAuthFailure();
+        return failure('IDENTITY_UNVERIFIED', '伙伴页来源无效，请重新核验');
+      }
+      if (parsedFinalUrl.origin !== 'https://business.facebook.com') {
+        if (prelimIssue && parsedFinalUrl.origin === 'https://www.facebook.com') {
+          if (prelimIssue.code !== 'RATE_LIMITED') onAuthFailure();
+          return prelimIssue;
+        }
+        onAuthFailure();
+        return failure('IDENTITY_UNVERIFIED', '伙伴页来源不匹配，请重新核验');
+      }
+    }
+    if (prelimIssue) {
+      if (prelimIssue.code !== 'RATE_LIMITED') onAuthFailure();
+      return prelimIssue;
+    }
+
+    let text;
+    try {
+      text = await response.text();
+    } catch {
+      return failure('READ_FAILED', '伙伴核验 · 读取资产合作伙伴页失败');
+    }
+    const changedAfter = await identityError(signal);
+    if (changedAfter) return changedAfter;
+
+    const bodyIssue = detectAuthPageIssue(response, text);
+    if (bodyIssue) {
+      if (bodyIssue.code !== 'RATE_LIMITED') onAuthFailure();
+      return bodyIssue;
+    }
+    if (!response.ok) {
+      logLiveWarning('readShareEvidence.partnersPage', { stage: 'http', status: response.status });
+      return failure('READ_FAILED', '伙伴核验 · 读取资产合作伙伴页失败');
+    }
+    let urlAnchored = false;
+    if (parsedFinalUrl) {
+      if (parsedFinalUrl.searchParams.get('business_id') !== sourceBmId ||
+          parsedFinalUrl.searchParams.get('selected_asset_id') !== objId) {
+        logLiveWarning('readShareEvidence.partnersPage', { stage: 'url-scope-mismatch' });
+        return failure('READ_FAILED', '伙伴核验 · 伙伴页归属参数与所选 BM 或资产不符');
+      }
+      urlAnchored = true;
+    }
+    return { ok: true, data: { html: text, urlAnchored } };
+  }
+
+  async function verifyCandidateBanners({
+    rows,
+    bmId,
+    pixelId,
+    contract,
+    signal,
+    onAuthFailure,
+    operation,
+    errorCode = 'READ_FAILED',
+    label = '权限待核验'
+  }) {
+    const candidates = rows.filter(row => row.uiId === null || row.uiId === pixelId);
+    if (!candidates.length) {
+      return { ok: true, matches: [] };
+    }
+    let stopHit = false;
+    let fatalStop = null;
+    const banners = await runWithConcurrency(
+      candidates,
+      BANNER_CONCURRENCY,
+      async row => {
+        const banner = await verifyDatasetBanner({
+          bmId,
+          objId: row.objId,
+          contract,
+          signal,
+          onAuthFailure,
+          operation
+        });
+        if (!banner.ok) {
+          stopHit = true;
+          if (globalStops.has(banner.code) || banner.code === 'CONTRACT_UNCONFIGURED') {
+            fatalStop ??= banner;
+          }
+        }
+        return banner;
+      },
+      { shouldStop: () => Boolean(stopHit || signal?.aborted) }
+    );
+    if (fatalStop) {
+      return { ok: false, error: fatalStop };
+    }
+    const verifiedMatches = [];
+    for (let i = 0; i < candidates.length; i += 1) {
+      const row = candidates[i];
+      const banner = banners[i];
+      if (!banner || !banner.ok) {
+        if (banner && (globalStops.has(banner.code) || banner.code === 'CONTRACT_UNCONFIGURED')) {
+          return { ok: false, error: banner };
+        }
+        return { ok: false, error: failure(errorCode, `${label} · 像素对象互证失败`) };
+      }
+      if (banner.data.pixelId === pixelId) {
+        if (row.uiId !== null && row.uiId !== banner.data.pixelId) {
+          return { ok: false, error: failure(errorCode, `${label} · 像素业务编号与状态横幅不一致`) };
+        }
+        verifiedMatches.push(row);
+      } else if (row.uiId === pixelId) {
+        return { ok: false, error: failure(errorCode, `${label} · 状态横幅返回的像素编号与所选像素不符`) };
+      }
+    }
+    return { ok: true, matches: verifiedMatches };
+  }
+
+  /** Resolve a single unambiguous BizKit dataset object (OBJ1) for a pixel (P1) under bmId. */
+  async function resolveSingleDatasetObject({ bmId, pixelId, contract, signal, onAuthFailure, operation, bannerOperation, label }) {
+    const collected = await collectBizDatasets({
+      bmId,
+      contract,
+      signal,
+      onAuthFailure,
+      operation,
+      pixelId
+    });
+    if (!collected.ok) return { ok: false, error: collected.error };
+    if (!collected.complete || collected.hasConflict) {
+      return { ok: false, error: failure('READ_FAILED', `${label} · 资产列表分页不完整或对象映射冲突`) };
+    }
+    const bannerRes = await verifyCandidateBanners({
+      rows: collected.rows,
+      bmId,
+      pixelId,
+      contract,
+      signal,
+      onAuthFailure,
+      operation: bannerOperation,
+      errorCode: 'READ_FAILED',
+      label
+    });
+    if (!bannerRes.ok) return bannerRes;
+    const verifiedMatches = bannerRes.matches;
+    if (verifiedMatches.length !== 1) {
+      return {
+        ok: false,
+        error: failure(
+          'READ_FAILED',
+          verifiedMatches.length > 1
+            ? `${label} · 同一像素命中多个数据集对象，已保守阻断`
+            : `${label} · 未在当前来源 BM 核实到该像素的数据集对象`
+        )
+      };
+    }
+    return { ok: true, data: verifiedMatches[0] };
+  }
+
   async function readShareEvidence({ input, context, contract, signal, onAuthFailure }) {
     const bad = validatePublicInput('readShareEvidence', input, context);
     if (bad) return bad;
-    const tokenRes = await resolveToken(contract, context.bmId, signal);
-    if (!tokenRes.ok) return tokenRes;
     const { sourceBmId, targetBmId, pixelId } = input;
-    const queryNestedPartners = fields => callAdsGraph({
-      apiVersion: contract.apiVersion,
-      path: [pixelId],
-      method: 'GET',
-      params: { fields },
-      token: tokenRes.data,
-      signal,
+    const resolved = await resolveSingleDatasetObject({
+      bmId: sourceBmId,
+      pixelId,
       contract,
+      signal,
       onAuthFailure,
-      operation: 'readShareEvidence'
+      operation: 'readShareEvidence',
+      bannerOperation: 'readShareEvidence.banner',
+      label: '伙伴核验'
     });
-    let first = await queryNestedPartners(
-      `assigned_partners.limit(100).business(${sourceBmId}){account_id,name,permitted_tasks}`
-    );
-    if (first.unavailablePermissionField) {
-      logLiveWarning('readShareEvidence', { stage: 'permission-field-unavailable' });
-      first = await queryNestedPartners(
-        `assigned_partners.limit(100).business(${sourceBmId}){account_id,name}`
-      );
-    }
-    if (!first.ok) return first;
-    if (first.data?.id !== pixelId) return failure('READ_FAILED', '伙伴核验 · 返回的像素业务编号缺失或不符');
-    let container;
-    if (Object.hasOwn(first.data ?? {}, 'assigned_partners') && Array.isArray(first.data?.assigned_partners?.data)) {
-      container = first.data.assigned_partners;
-    } else if (!Object.hasOwn(first.data, 'assigned_partners')) {
-      // Meta omits empty nested edges on node reads; verify directly on /{pixelId}/agencies for explicit data:[].
-      const edgeRes = await callAdsGraph({
-        apiVersion: contract.apiVersion,
-        path: [pixelId, 'agencies'],
-        method: 'GET',
-        params: {
-          business: sourceBmId,
-          fields: 'id,name',
-          limit: '100'
-        },
-        token: tokenRes.data,
-        signal,
-        contract,
-        onAuthFailure,
-        operation: 'readShareEvidence.agencies'
-      });
-      if (!edgeRes.ok) return edgeRes;
-      if (!Array.isArray(edgeRes.data?.data)) return failure('READ_FAILED', '伙伴核验 · 关系清单缺失');
-      container = edgeRes.data;
-    } else {
-      return failure('READ_FAILED', '伙伴核验 · 像素的伙伴清单格式无效');
-    }
-    const seenCursors = new Set();
-    let matched = null;
-    for (;;) {
-      for (const row of container.data) {
-        const partnerId = row?.account_id ?? row?.id;
-        if (!numericId(partnerId)) return failure('READ_FAILED', '伙伴核验 · 清单含无法确认的伙伴 BM');
-        if (partnerId === targetBmId) {
-          matched = row;
-          break;
-        }
-      }
-      if (matched) break;
-      const pageInfo = normalizePageInfo(container);
-      if (pageInfo.has_next_page === undefined) return failure('READ_FAILED', '伙伴核验 · 分页信息不完整');
-      if (!pageInfo.has_next_page) break;
-      if (!pageInfo.end_cursor || seenCursors.has(pageInfo.end_cursor)) return failure('READ_FAILED', '伙伴核验 · 续页游标缺失或重复');
-      seenCursors.add(pageInfo.end_cursor);
-      const next = await callAdsGraph({
-        apiVersion: contract.apiVersion,
-        path: [pixelId, 'agencies'],
-        method: 'GET',
-        params: {
-          business: sourceBmId,
-          fields: 'account_id,name,permitted_tasks',
-          limit: '100',
-          after: pageInfo.end_cursor
-        },
-        token: tokenRes.data,
-        signal,
-        contract,
-        onAuthFailure,
-        operation: 'readShareEvidence.next'
-      });
-      if (!next.ok) return next;
-      if (!Array.isArray(next.data?.data)) return failure('READ_FAILED', '伙伴核验 · 续页缺少伙伴清单');
-      container = next.data;
-    }
+    if (!resolved.ok) return resolved.error;
+    const pageRes = await fetchBizPartnersPage({
+      sourceBmId,
+      objId: resolved.data.objId,
+      contract,
+      signal,
+      onAuthFailure
+    });
+    if (!pageRes.ok) return pageRes;
+    return parseBizPartnersHtml(pageRes.data.html, {
+      sourceBmId,
+      objId: resolved.data.objId,
+      pixelId,
+      targetBmId,
+      urlAnchored: pageRes.data.urlAnchored
+    });
+  }
 
-    // This contract reads partners. Only an independent agreement read can certify pendingAgreement.
-    return {
-      ok: true,
-      data: {sourceBmId, targetBmId, pixelId, agencyListed: Boolean(matched), permissions: permissionsFromGrant(matched)}
-    };
+  function evaluateShareReceipt(rawResults, { objId, targetBmId }) {
+    const results = Array.isArray(rawResults)
+      ? rawResults
+      : (isPlainObject(rawResults) ? [rawResults] : []);
+    if (results.length === 0) {
+      logLiveWarning('sharePixel', { stage: 'unverified-receipt' });
+      return failure('RESULT_UNKNOWN', '提交结果待核验 · 分享回执缺少明确成功标识');
+    }
+    for (const item of results) {
+      if (!isPlainObject(item)) {
+        logLiveWarning('sharePixel', { stage: 'unverified-receipt' });
+        return failure('RESULT_UNKNOWN', '提交结果待核验 · 分享回执格式异常');
+      }
+      const resultType = typeof item.result_type === 'string' ? item.result_type.trim().toUpperCase() : '';
+      const hasPolicyBlock = item.did_pass_policy === false ||
+        (Array.isArray(item.failing_rules) && item.failing_rules.length > 0) ||
+        /POLICY|NOT_ALLOWED/i.test(String(item.error_type ?? item.reason ?? ''));
+      const hasFailure = resultType === 'FAILURE' || Boolean(item.error) || item.error_code != null || hasPolicyBlock;
+      if (hasFailure) {
+        if (hasPolicyBlock) {
+          logLiveWarning('sharePixel', { stage: 'policy-rejected' });
+          return failure('SOURCE_RESTRICTED', '来源 BM 分享受限 · 平台拒绝了该项合作伙伴分享');
+        }
+        logLiveWarning('sharePixel', { stage: 'mutation-rejected' });
+        return failure('ITEM_FAILED', '平台拒绝了该项分享操作');
+      }
+    }
+    for (const item of results) {
+      const resultType = typeof item.result_type === 'string' ? item.result_type.trim().toUpperCase() : '';
+      if (resultType !== 'SUCCESS') {
+        logLiveWarning('sharePixel', { stage: 'unverified-receipt' });
+        return failure('RESULT_UNKNOWN', '提交结果待核验 · 分享回执缺少明确成功标识');
+      }
+      const returnedAsset = trimStringId(item.asset_id ?? item.assetID ?? item.business_object_id);
+      const returnedPartner = trimStringId(item.partner_business_id ?? item.to_business_id ?? item.business_id ?? item.partner?.id);
+      if ((returnedAsset !== null && returnedAsset !== objId) ||
+          (returnedPartner !== null && returnedPartner !== targetBmId)) {
+        logLiveWarning('sharePixel', { stage: 'unverified-receipt' });
+        return failure('RESULT_UNKNOWN', '提交结果待核验 · 分享回执与目标资产或接收方 BM 不符');
+      }
+    }
+    return { ok: true };
   }
 
   async function sharePixel({ input, context, contract, signal, onAuthFailure }) {
     const bad = validatePublicInput('sharePixel', input, context);
     if (bad) return bad;
-    if (contract.strategy !== 'graph') return failure('CONTRACT_UNCONFIGURED', '分享写入契约尚未核实');
-    const tokenRes = await resolveToken({ operation: 'sharePixel', token: contract.token }, context.bmId, signal);
-    if (!tokenRes.ok) return tokenRes;
-    const res = await callAdsGraph({
-      apiVersion: contract.apiVersion,
-      path: buildPath(contract.path, { pixelId: input.pixelId }),
-      method: 'POST',
-      params: { business: input.targetBmId, permitted_tasks: JSON.stringify(contract.constants.permitted_tasks) },
-      token: tokenRes.data, signal, contract, onAuthFailure, operation: 'sharePixel'
+    const { sourceBmId, targetBmId, pixelId } = input;
+    if (sourceBmId === targetBmId) {
+      return failure('INVALID_INPUT', '来源 BM 与目标 BM 不能相同');
+    }
+    const taskIDs = contract?.constants?.taskIDs;
+    const surfaceParams = contract?.constants?.surfaceParams;
+    const validTasks = Array.isArray(taskIDs) && taskIDs.length > 0 && taskIDs.every(id => numericId(id));
+    const validSurface = isPlainObject(surfaceParams) && Object.keys(surfaceParams).length > 0 &&
+      Object.entries(surfaceParams).every(([k, v]) => k.trim().length > 0 && Boolean(cleanBizValue(v)));
+    if (contract.strategy !== 'graphql' || !cleanBizValue(contract.graphql?.friendlyName) ||
+        !numericId(contract.graphql?.docId) || !validTasks || !validSurface) {
+      return failure('CONTRACT_UNCONFIGURED', '分享写入契约尚未核实');
+    }
+    // Use GET copy for pre-flight reads so read failures return READ_FAILED, never RESULT_UNKNOWN.
+    const readContract = { ...contract, method: 'GET' };
+    const resolved = await resolveSingleDatasetObject({
+      bmId: sourceBmId,
+      pixelId,
+      contract: readContract,
+      signal,
+      onAuthFailure,
+      operation: 'sharePixel.assets',
+      bannerOperation: 'sharePixel.banner',
+      label: '分享前核验'
     });
-    if (!res.ok) return res;
-    return { ok: true, data: publicAcknowledgment('sharePixel', input, res.data) };
-  }
+    if (!resolved.ok) return resolved.error;
 
-  async function listPendingAgreements({ input, context, contract, signal, onAuthFailure }) {
-    const tokenRes = await resolveToken(contract, context.bmId, signal);
-    if (!tokenRes.ok) return tokenRes;
-    const path = buildPath(contract.path, { bmId: context.bmId });
-    const res = await callAdsGraph({
-      apiVersion: contract.apiVersion,
-      path,
-      method: 'GET',
-      params: {
-        fields: 'id,from{id,name},to{id,name},status,request_status,assets{id,asset_id,asset_type,name,business_object_ui_id}',
-        limit: '100',
-        ...(input?.cursor ? { after: input.cursor } : {})
+    const res = await callBizGraphql({
+      friendlyName: contract.graphql.friendlyName,
+      docId: contract.graphql.docId,
+      crn: contract.graphql.crn,
+      bmId: sourceBmId,
+      variables: {
+        businessID: sourceBmId,
+        assetID: resolved.data.objId,
+        surfaceParams,
+        toBusinessID: targetBmId,
+        taskIDs,
+        shouldFetchPartnerName: false,
+        qplJoinID: null
       },
-      token: tokenRes.data,
       signal,
       contract,
-      onAuthFailure
+      onAuthFailure,
+      operation: 'sharePixel'
     });
+    invalidateBmCaches([sourceBmId, targetBmId]);
     if (!res.ok) return res;
-    if (!Array.isArray(res.data?.data)) throw new Error('Invalid pending agreements list');
-    const items = [];
-    for (const row of res.data.data) {
-      const status = normalizeAgreementStatus(row?.request_status ?? row?.status ?? 'PENDING');
-      if (status !== 'pending') continue;
-      if (row?.to?.id != null && row.to.id !== context.bmId)
-        return failure('READ_FAILED', '协议核验 · 返回的协议不属于当前接收方 BM');
-      const assetRows = Array.isArray(row.assets) ? row.assets : row.assets?.data;
-      const pixelIds = [];
-      let pixelIdsComplete = Array.isArray(assetRows) && normalizePageInfo(row.assets).has_next_page === false;
-      for (const asset of Array.isArray(assetRows) ? assetRows : []) {
-        const type = mapAssetType(asset?.asset_type ?? asset?.type);
-        if (type === 'pixel') {
-          const id = extractAgreementAssetBusinessId(asset);
-          if (id) pixelIds.push(id);
-          else pixelIdsComplete = false;
-        } else if (!type || type === 'unknown') pixelIdsComplete = false;
+
+    const verified = evaluateShareReceipt(
+      res.data?.data?.business_settings_add_partner_to_asset_connection?.results,
+      { objId: resolved.data.objId, targetBmId }
+    );
+    if (!verified.ok) return verified;
+    return { ok: true, data: publicAcknowledgment('sharePixel', input, { success: true }) };
+  }
+
+  async function verifyPendingAssetNotice({ bmId, row, contract, signal, onAuthFailure, operation }) {
+    const noticeQuery = contract?.graphqlQueries?.pendingNotice;
+    if (!cleanBizValue(noticeQuery?.friendlyName) || !numericId(noticeQuery?.docId)) {
+      return { ok: false, error: failure('CONTRACT_UNCONFIGURED', '缺少待接受资产提示 GraphQL 契约') };
+    }
+    const res = await callBizGraphql({
+      friendlyName: noticeQuery.friendlyName,
+      docId: noticeQuery.docId,
+      crn: noticeQuery.crn,
+      bmId,
+      variables: { assetID: row.objId, businessID: bmId },
+      signal,
+      contract,
+      onAuthFailure,
+      operation
+    });
+    if (!res.ok) return { ok: false, error: res };
+    if (!res.data?.data || !Object.hasOwn(res.data.data, 'asset')) {
+      return { ok: false, unverifiable: true };
+    }
+    const asset = res.data.data.asset;
+    if (asset === null) return { ok: true, pending: false };
+    if (!asset || typeof asset !== 'object') return { ok: false, unverifiable: true };
+    const assetIdMatches = asset.business_object_id === row.objId &&
+      (asset.id === undefined || asset.id === null || asset.id === row.objId);
+    const assetType = typeof asset.assetType === 'string' ? asset.assetType.trim().toUpperCase() : '';
+    const ob = asset.owningBusiness ?? asset.owning_business;
+    const ownerId = ob?.id;
+    const ownerMatchesList = !row.owningBusiness.hasRawId || row.owningBusiness.id === ownerId;
+    if (!assetIdMatches || assetType !== 'EVENTS_DATASET_NEW' || !numericId(ownerId) || ownerId === bmId || !ownerMatchesList) {
+      return { ok: false, unverifiable: true };
+    }
+    return {
+      ok: true,
+      pending: true,
+      owningBusiness: {
+        id: ownerId,
+        name: cleanBizValue(ob?.name) || row.owningBusiness.name || ''
       }
+    };
+  }
+
+  async function resolveSingleAssetAgreement({ agreementId, bmId, contract, signal, onAuthFailure, operation }) {
+    if (!numericId(agreementId)) return failure('INVALID_INPUT', '协议编号无效');
+    const collected = await collectBizDatasets({
+      bmId,
+      contract,
+      signal,
+      onAuthFailure,
+      operation,
+      pixelId: agreementId,
+      forceRefresh: operation === 'readAgreementStatus'
+    });
+    if (!collected.ok) {
+      return globalStops.has(collected.error.code) || collected.error.code === 'CONTRACT_UNCONFIGURED'
+        ? collected.error
+        : failure('AGREEMENT_UNVERIFIED', '协议核验 · 无法核实当前接收方 BM 的资产清单');
+    }
+    if (!collected.complete || collected.hasConflict) {
+      return failure('AGREEMENT_UNVERIFIED', '协议核验 · 资产清单分页不完整或对象映射冲突');
+    }
+    const bannerRes = await verifyCandidateBanners({
+      rows: collected.rows,
+      bmId,
+      pixelId: agreementId,
+      contract,
+      signal,
+      onAuthFailure,
+      operation: `${operation}.banner`,
+      errorCode: 'AGREEMENT_UNVERIFIED',
+      label: '协议核验'
+    });
+    if (!bannerRes.ok) return bannerRes.error;
+    const verifiedMatches = bannerRes.matches;
+    if (verifiedMatches.length !== 1) {
+      return failure('AGREEMENT_UNVERIFIED', '协议核验 · 未找到唯一对应的跨 BM 数据集资产');
+    }
+    const row = verifiedMatches[0];
+    if (row.relationshipToBusiness !== 'AGENCY') {
+      return failure('AGREEMENT_UNVERIFIED', '协议核验 · 当前资产非跨 BM 代理接收关系');
+    }
+    if (row.viewerPermissionRequestStatus === 'GRANTED') {
+      if (!numericId(row.owningBusiness.id) || row.owningBusiness.id === bmId) {
+        return failure('AGREEMENT_UNVERIFIED', '协议核验 · 缺少有效的分享方 BM 归属编号');
+      }
+      return {
+        ok: true,
+        data: {
+          agreementId,
+          pixelId: agreementId,
+          sourceBmId: row.owningBusiness.id,
+          sourceBmName: row.owningBusiness.name,
+          targetBmId: bmId,
+          status: 'accepted',
+          name: row.name
+        }
+      };
+    }
+    const notice = await verifyPendingAssetNotice({
+      bmId,
+      row,
+      contract,
+      signal,
+      onAuthFailure,
+      operation: `${operation}.notice`
+    });
+    if (!notice.ok) {
+      return notice.error && (globalStops.has(notice.error.code) || notice.error.code === 'CONTRACT_UNCONFIGURED')
+        ? notice.error
+        : failure('AGREEMENT_UNVERIFIED', '协议核验 · 无法正面核实待接受资产状态');
+    }
+    if (!notice.pending) {
+      return failure('AGREEMENT_UNVERIFIED', '协议核验 · 当前资产不处于待接受状态');
+    }
+    return {
+      ok: true,
+      data: {
+        agreementId,
+        pixelId: agreementId,
+        sourceBmId: notice.owningBusiness.id,
+        sourceBmName: notice.owningBusiness.name,
+        targetBmId: bmId,
+        status: 'pending',
+        statusLabel: '待 B 接受',
+        name: row.name
+      }
+    };
+  }
+
+  async function listPendingAgreements({ context, contract, signal, onAuthFailure }) {
+    const bmId = context.bmId;
+    const collected = await collectBizDatasets({
+      bmId,
+      contract,
+      signal,
+      onAuthFailure,
+      operation: 'listPendingAgreements',
+      markPendingCheck: true
+    });
+    if (!collected.ok) return collected.error;
+    let incomplete = !collected.complete || collected.hasConflict;
+    const bannerVerifiedObjIds = new Set();
+    const verifiedPending = [];
+
+    const pendingCandidates = collected.rows.filter(
+      row => row.relationshipToBusiness === 'AGENCY' && row.viewerPermissionRequestStatus !== 'GRANTED'
+    );
+    let fatalStop = null;
+    const pendingOutcomes = await runWithConcurrency(
+      pendingCandidates,
+      BANNER_CONCURRENCY,
+      async row => {
+        const notice = await verifyPendingAssetNotice({
+          bmId,
+          row,
+          contract,
+          signal,
+          onAuthFailure,
+          operation: 'listPendingAgreements.notice'
+        });
+        if (!notice.ok) {
+          if (notice.error && (globalStops.has(notice.error.code) || notice.error.code === 'CONTRACT_UNCONFIGURED')) {
+            fatalStop ??= notice.error;
+          }
+          return { incomplete: true };
+        }
+        if (!notice.pending) return { skip: true };
+        const banner = await verifyDatasetBanner({
+          bmId,
+          objId: row.objId,
+          contract,
+          signal,
+          onAuthFailure,
+          operation: 'listPendingAgreements.banner'
+        });
+        if (!banner.ok) {
+          if (globalStops.has(banner.code) || banner.code === 'CONTRACT_UNCONFIGURED') {
+            fatalStop ??= banner;
+          }
+          return { incomplete: true };
+        }
+        if (row.uiId !== null && row.uiId !== banner.data.pixelId) {
+          return { bannerVerifiedObjId: row.objId, incomplete: true };
+        }
+        return {
+          bannerVerifiedObjId: row.objId,
+          entry: {
+            p1: banner.data.pixelId,
+            objId: row.objId,
+            owningBusiness: notice.owningBusiness
+          }
+        };
+      },
+      { shouldStop: () => Boolean(fatalStop || signal?.aborted) }
+    );
+    if (fatalStop) return fatalStop;
+    for (const outcome of pendingOutcomes) {
+      if (!outcome) {
+        incomplete = true;
+        continue;
+      }
+      if (outcome.bannerVerifiedObjId) bannerVerifiedObjIds.add(outcome.bannerVerifiedObjId);
+      if (outcome.incomplete) incomplete = true;
+      if (outcome.entry) verifiedPending.push(outcome.entry);
+    }
+
+    const pendingByP1 = new Map();
+    const ambiguousP1s = new Set();
+    for (const entry of verifiedPending) {
+      if (pendingByP1.has(entry.p1)) {
+        ambiguousP1s.add(entry.p1);
+        incomplete = true;
+      } else {
+        pendingByP1.set(entry.p1, entry);
+      }
+    }
+    if (pendingByP1.size > 0) {
+      const ambiguityCandidates = collected.rows.filter(
+        row => !bannerVerifiedObjIds.has(row.objId) && (row.uiId === null || pendingByP1.has(row.uiId))
+      );
+      let ambiguityStop = null;
+      const ambiguityOutcomes = await runWithConcurrency(
+        ambiguityCandidates,
+        BANNER_CONCURRENCY,
+        async row => {
+          const banner = await verifyDatasetBanner({
+            bmId,
+            objId: row.objId,
+            contract,
+            signal,
+            onAuthFailure,
+            operation: 'listPendingAgreements.ambiguity'
+          });
+          if (!banner.ok) {
+            if (globalStops.has(banner.code) || banner.code === 'CONTRACT_UNCONFIGURED') {
+              ambiguityStop ??= banner;
+            }
+            return { row, ok: false };
+          }
+          return { row, ok: true, pixelId: banner.data.pixelId };
+        },
+        { shouldStop: () => Boolean(ambiguityStop || signal?.aborted) }
+      );
+      if (ambiguityStop) return ambiguityStop;
+      for (const outcome of ambiguityOutcomes) {
+        if (!outcome) {
+          incomplete = true;
+          continue;
+        }
+        const { row } = outcome;
+        if (!outcome.ok) {
+          incomplete = true;
+          if (row.uiId !== null) ambiguousP1s.add(row.uiId);
+          continue;
+        }
+        if (row.uiId !== null && row.uiId !== outcome.pixelId) {
+          incomplete = true;
+          ambiguousP1s.add(row.uiId);
+          continue;
+        }
+        if (pendingByP1.has(outcome.pixelId)) {
+          ambiguousP1s.add(outcome.pixelId);
+          incomplete = true;
+        }
+      }
+    }
+    const items = [];
+    for (const [p1, entry] of pendingByP1) {
+      if (ambiguousP1s.has(p1)) continue;
       items.push({
-        agreementId: numericId(row?.id) ? row.id : null,
-        sourceBmId: numericId(row?.from?.id) ? row.from.id : null,
-        sourceBmName: typeof row?.from?.name === 'string' ? row.from.name : '',
-        pixelIds,
-        pixelIdsComplete
+        agreementId: p1,
+        sourceBmId: entry.owningBusiness.id,
+        sourceBmName: entry.owningBusiness.name,
+        pixelIds: [p1],
+        pixelIdsComplete: true,
+        status: 'pending',
+        statusLabel: '待 B 接受',
+        pendingKind: 'single-asset'
       });
     }
     return {
       ok: true,
       data: {
         items,
-        page_info: normalizePageInfo(res.data)
+        page_info: {
+          has_next_page: incomplete ? undefined : false,
+          end_cursor: null
+        }
       }
     };
   }
 
   async function listAgreementAssets({ input, context, contract, signal, onAuthFailure }) {
-    if (!numericId(input?.agreementId)) return failure('INVALID_INPUT', '协议编号无效');
-    const tokenRes = await resolveToken(contract, context.bmId, signal);
-    if (!tokenRes.ok) return tokenRes;
-    const basePath = buildPath(contract.path, { agreementId: input.agreementId });
-    const path = input?.cursor ? [...basePath, 'assets'] : basePath;
-    const res = await callAdsGraph({
-      apiVersion: contract.apiVersion,
-      path,
-      method: 'GET',
-      params: input?.cursor
-        ? { fields: 'id,asset_id,asset_type,type,name,business_object_ui_id', limit: '100', after: input.cursor }
-        : { fields: 'id,assets.limit(100){id,asset_id,asset_type,type,name,business_object_ui_id}' },
-      token: tokenRes.data,
-      signal,
+    const resolved = await resolveSingleAssetAgreement({
+      agreementId: input?.agreementId,
+      bmId: context.bmId,
       contract,
+      signal,
       onAuthFailure,
-      operation: 'listAgreementAssets',
-      edgeParentId: input.cursor ? input.agreementId : undefined
+      operation: 'listAgreementAssets'
     });
-    if (!res.ok) return res;
-    const parentId = input.cursor ? res.edgeParentId : res.data?.id;
-    if (parentId !== input.agreementId) {
-      return failure('AGREEMENT_UNVERIFIED', '资产清单核验 · 返回的协议编号缺失或与所选协议不符');
-    }
-    const container = input?.cursor ? res.data : res.data.assets;
-    const rawItems = container?.data;
-    if (!Array.isArray(rawItems)) throw new Error('Invalid agreement assets list');
-    const items = rawItems.map(row => ({
-      assetType: mapAssetType(row?.asset_type ?? row?.type ?? row?.__typename),
-      businessId: extractAgreementAssetBusinessId(row),
-      name: typeof row?.name === 'string' ? row.name : ''
-    }));
-    const page_info = normalizePageInfo(container, {edgePath: '/' + [contract.apiVersion, parentId, 'assets'].join('/')});
+    if (!resolved.ok) return resolved;
     return {
       ok: true,
       data: {
-        agreementId: parentId,
-        items,
-        page_info
+        agreementId: resolved.data.agreementId,
+        items: [{
+          assetType: 'pixel',
+          businessId: resolved.data.pixelId,
+          name: resolved.data.name
+        }],
+        page_info: { has_next_page: false, end_cursor: null }
       }
     };
   }
 
   async function readAgreementStatus({ input, context, contract, signal, onAuthFailure }) {
-    if (!numericId(input?.agreementId)) return failure('INVALID_INPUT', '协议编号无效');
-    const tokenRes = await resolveToken(contract, context.bmId, signal);
-    if (!tokenRes.ok) return tokenRes;
-    const path = buildPath(contract.path, { agreementId: input.agreementId });
-    const res = await callAdsGraph({
-      apiVersion: contract.apiVersion,
-      path,
-      method: 'GET',
-      params: { fields: 'id,status,request_status,from{id,name},to{id,name}' },
-      token: tokenRes.data,
-      signal,
+    const resolved = await resolveSingleAssetAgreement({
+      agreementId: input?.agreementId,
+      bmId: context.bmId,
       contract,
-      onAuthFailure
+      signal,
+      onAuthFailure,
+      operation: 'readAgreementStatus'
     });
-    if (!res.ok) return res;
-    const status = normalizeAgreementStatus(res.data?.request_status ?? res.data?.status);
-    if (!status || res.data?.id !== input.agreementId || !numericId(res.data?.from?.id) ||
-        res.data?.to?.id !== context.bmId) {
-      return failure('AGREEMENT_UNVERIFIED', '协议核验 · 协议编号、双方 BM 或协议状态无法对应');
-    }
+    if (!resolved.ok) return resolved;
     return {
       ok: true,
       data: {
-        agreementId: res.data.id,
-        sourceBmId: res.data.from.id,
-        targetBmId: res.data.to.id,
-        status
+        agreementId: resolved.data.agreementId,
+        sourceBmId: resolved.data.sourceBmId,
+        targetBmId: resolved.data.targetBmId,
+        status: resolved.data.status,
+        ...(resolved.data.statusLabel ? { statusLabel: resolved.data.statusLabel } : {})
       }
     };
   }
 
-  async function acceptAgreement({ input, context, contract, signal, onAuthFailure }) {
-    const bad = validatePublicInput('acceptAgreement', input, context);
-    if (bad) return bad;
-    if (contract.strategy === 'graphql' && contract.graphql) {
-      const gql = await callBizGraphql({
-        friendlyName: contract.graphql.friendlyName,
-        docId: contract.graphql.docId,
-        variables: {
-          input: {
-            client_mutation_id: crypto.randomUUID(),
-            actor_id: context.accountId,
-            request_id: input.agreementId,
-            business_id: input.targetBmId
-          }
+  function resolveConsistent(values, normalize = v => v) {
+    const present = [];
+    for (const raw of values) {
+      if (raw === undefined || raw === null) continue;
+      const str = String(raw).trim();
+      if (!str) continue;
+      present.push(normalize(str));
+    }
+    const unique = [...new Set(present)];
+    if (unique.length > 1) return { conflict: true, value: null };
+    return { conflict: false, value: unique[0] ?? null };
+  }
+
+  function parseBizDatasetEdge(edge) {
+    if (!edge || typeof edge !== 'object') return { conflict: true };
+    const node = edge.node;
+    const renderObj = edge.nameColumn?.bizkit_settings_render_strategy_no_business_id?.business_object;
+    const assetTypeRes = resolveConsistent(
+      [node?.assetType, renderObj?.business_asset_type, node?.business_asset_type],
+      v => v.toUpperCase()
+    );
+    if (assetTypeRes.conflict || !assetTypeRes.value) return { conflict: true };
+    if (!['EVENTS_DATASET_NEW', 'PIXEL'].includes(assetTypeRes.value)) {
+      return { skip: true };
+    }
+    const objIdRes = resolveConsistent([
+      renderObj?.business_object_id,
+      node?.business_object_id,
+      node?.__typename === 'OffsiteSignalContainerBusinessObject' ? node?.id : undefined
+    ]);
+    if (objIdRes.conflict || !numericId(objIdRes.value)) return { conflict: true };
+    const uiIdRes = resolveConsistent([renderObj?.business_object_ui_id, node?.business_object_ui_id]);
+    if (uiIdRes.conflict || (uiIdRes.value !== null && !numericId(uiIdRes.value))) return { conflict: true };
+    const relRes = resolveConsistent(
+      [
+        node?.relationshipToBusiness,
+        node?.business_object_relationship_to_business,
+        renderObj?.relationshipToBusiness,
+        renderObj?.business_object_relationship_to_business
+      ],
+      v => v.toUpperCase()
+    );
+    if (relRes.conflict) return { conflict: true };
+    const permReqRes = resolveConsistent(
+      [node?.viewer_permission_request_status, renderObj?.viewer_permission_request_status],
+      v => v.toUpperCase()
+    );
+    if (permReqRes.conflict) return { conflict: true };
+    const owningIdRes = resolveConsistent([node?.owning_business?.id, renderObj?.owning_business?.id]);
+    if (owningIdRes.conflict || (owningIdRes.value !== null && !numericId(owningIdRes.value))) return { conflict: true };
+    return {
+      skip: false,
+      conflict: false,
+      row: {
+        objId: objIdRes.value,
+        uiId: uiIdRes.value,
+        assetType: assetTypeRes.value,
+        relationshipToBusiness: relRes.value,
+        viewerPermissionRequestStatus: permReqRes.value,
+        owningBusiness: {
+          id: owningIdRes.value,
+          hasRawId: owningIdRes.value !== null,
+          name: cleanBizValue(node?.owning_business?.name) || cleanBizValue(renderObj?.owning_business?.name) || ''
         },
+        name: cleanBizValue(renderObj?.business_object_name) ||
+          cleanBizValue(node?.business_object_name) ||
+          cleanBizValue(node?.assetName) ||
+          cleanBizValue(node?.name) ||
+          ''
+      }
+    };
+  }
+
+  function mergeBizDatasetRow(existing, incoming) {
+    for (const field of ['uiId', 'assetType', 'relationshipToBusiness', 'viewerPermissionRequestStatus']) {
+      if (existing[field] !== null && incoming[field] !== null && existing[field] !== incoming[field]) return false;
+      if (existing[field] === null && incoming[field] !== null) existing[field] = incoming[field];
+    }
+    if (existing.owningBusiness.id !== null && incoming.owningBusiness.id !== null &&
+        existing.owningBusiness.id !== incoming.owningBusiness.id) {
+      return false;
+    }
+    if (existing.owningBusiness.id === null && incoming.owningBusiness.id !== null) {
+      existing.owningBusiness = incoming.owningBusiness;
+    } else if (!existing.owningBusiness.name && incoming.owningBusiness.name) {
+      existing.owningBusiness.name = incoming.owningBusiness.name;
+    }
+    if (!existing.name && incoming.name) existing.name = incoming.name;
+    return true;
+  }
+
+  async function collectBizDatasets({ bmId, contract, signal, onAuthFailure, operation, pixelId = null, forceRefresh = false, markPendingCheck = false }) {
+    const assetListQuery = contract?.graphqlQueries?.assetList;
+    if (!cleanBizValue(assetListQuery?.friendlyName) || !numericId(assetListQuery?.docId)) {
+      return { ok: false, error: failure('CONTRACT_UNCONFIGURED', '缺少资产列表 GraphQL 契约'), complete: false, rows: [] };
+    }
+    const binding = signal ? requestIdentities.get(signal) : null;
+    const cacheKey = binding ? `${binding.accountId}:${binding.revision}:${binding.attempt}:${bmId}` : null;
+    if (forceRefresh && cacheKey) {
+      datasetCache.delete(cacheKey);
+      datasetInflight.delete(cacheKey);
+    }
+    if (!forceRefresh && cacheKey && datasetCache.has(cacheKey)) {
+      const entry = datasetCache.get(cacheKey);
+      const shouldRefresh =
+        now() >= entry.expiresAt ||
+        (markPendingCheck && entry.checkedPending) ||
+        (pixelId && entry.checkedPixels.has(pixelId));
+      if (shouldRefresh) {
+        datasetCache.delete(cacheKey);
+      } else {
+        const changed = await identityError(signal);
+        if (changed) return { ok: false, error: changed, complete: false, rows: [] };
+        const stop = binding.beforeSend?.();
+        if (stop) return { ok: false, error: stop, complete: false, rows: [] };
+        if (markPendingCheck) entry.checkedPending = true;
+        if (pixelId) entry.checkedPixels.add(pixelId);
+        return cloneCollected(entry.collected);
+      }
+    }
+    if (!forceRefresh && cacheKey && datasetInflight.has(cacheKey)) {
+      const shared = await datasetInflight.get(cacheKey);
+      const changed = await identityError(signal);
+      if (changed) return { ok: false, error: changed, complete: false, rows: [] };
+      const stop = binding.beforeSend?.();
+      if (stop) return { ok: false, error: stop, complete: false, rows: [] };
+      if (!shared.ok && shared.abortedByCaller && !signal?.aborted) {
+        // Fall through to perform own fetch if the earlier inflight caller aborted.
+      } else if (shared.ok && shared.complete && !shared.hasConflict) {
+        const cached = datasetCache.get(cacheKey);
+        if (cached) {
+          if (markPendingCheck) cached.checkedPending = true;
+          if (pixelId) cached.checkedPixels.add(pixelId);
+        }
+        return cloneCollected(shared);
+      } else {
+        return shared;
+      }
+    }
+
+    let work;
+    const fetchDatasets = async () => {
+      const rowMap = new Map();
+      const seenCursors = new Set();
+      let cursor = null;
+      let pagesRead = 0;
+      let complete = false;
+      let hasConflict = false;
+      for (;;) {
+        const res = await callBizGraphql({
+          friendlyName: assetListQuery.friendlyName,
+          docId: assetListQuery.docId,
+          crn: assetListQuery.crn,
+          bmId,
+          variables: {
+            assetFilters: {},
+            assetTypes: ['EVENTS_DATASET_NEW', 'PIXEL'],
+            businessID: bmId,
+            count: 100,
+            cursor,
+            globalFilters: {},
+            includeDiscoveryAssets: false,
+            orderBy: null,
+            searchTerm: '',
+            id: bmId
+          },
+          signal,
+          contract,
+          onAuthFailure,
+          operation
+        });
+        if (!res.ok) {
+          if (globalStops.has(res.code) || pagesRead === 0) {
+            return { ok: false, error: res, complete: false, rows: [...rowMap.values()], ...(signal?.aborted ? { abortedByCaller: true } : {}) };
+          }
+          return { ok: true, complete: false, rows: [...rowMap.values()], hasConflict, error: res };
+        }
+        const node = res.data?.data?.node;
+        if (node?.id !== bmId) {
+          return {
+            ok: false,
+            bmMismatch: true,
+            error: failure('READ_FAILED', '资产核验 · 返回的资产清单不属于当前接收方 BM'),
+            complete: false,
+            rows: []
+          };
+        }
+        const connected = node.connected_objects;
+        if (!connected || !Array.isArray(connected.edges) || !Object.hasOwn(connected, 'page_info')) {
+          if (pagesRead === 0) {
+            return {
+              ok: false,
+              error: failure('READ_FAILED', '资产核验 · 资产列表响应缺少有效的分页结构'),
+              complete: false,
+              rows: []
+            };
+          }
+          break;
+        }
+        pagesRead++;
+        for (const edge of connected.edges) {
+          const parsed = parseBizDatasetEdge(edge);
+          if (parsed.skip) continue;
+          if (parsed.conflict) {
+            hasConflict = true;
+            continue;
+          }
+          const existing = rowMap.get(parsed.row.objId);
+          if (existing) {
+            if (!mergeBizDatasetRow(existing, parsed.row)) hasConflict = true;
+          } else {
+            rowMap.set(parsed.row.objId, parsed.row);
+          }
+        }
+        const pageInfo = normalizePageInfo(connected, { requirePageInfo: true, seenCursors });
+        if (pageInfo.has_next_page === undefined) {
+          complete = false;
+          break;
+        }
+        if (pageInfo.has_next_page === false) {
+          complete = true;
+          break;
+        }
+        seenCursors.add(pageInfo.end_cursor);
+        cursor = pageInfo.end_cursor;
+      }
+      const result = { ok: true, complete, rows: [...rowMap.values()], hasConflict };
+      if (result.ok && result.complete && !result.hasConflict && cacheKey && datasetInflight.get(cacheKey) === work) {
+        const changed = await identityError(signal);
+        if (!changed && datasetInflight.get(cacheKey) === work) {
+          datasetCache.set(cacheKey, {
+            collected: cloneCollected(result),
+            expiresAt: now() + BIZ_CACHE_TTL_MS,
+            checkedPending: Boolean(markPendingCheck),
+            checkedPixels: new Set(pixelId ? [pixelId] : [])
+          });
+        }
+      }
+      return result;
+    };
+
+    if (!cacheKey) {
+      return fetchDatasets();
+    }
+    work = fetchDatasets().finally(() => {
+      if (datasetInflight.get(cacheKey) === work) {
+        datasetInflight.delete(cacheKey);
+      }
+    });
+    datasetInflight.set(cacheKey, work);
+    return work;
+  }
+
+  async function verifyDatasetBanner({ bmId, objId, contract, signal, onAuthFailure, operation }) {
+    const bannerQuery = contract?.graphqlQueries?.statusBanner;
+    if (!cleanBizValue(bannerQuery?.friendlyName) || !numericId(bannerQuery?.docId)) {
+      return failure('CONTRACT_UNCONFIGURED', '缺少资产状态横幅 GraphQL 契约');
+    }
+    const binding = signal ? requestIdentities.get(signal) : null;
+    const bannerKey = binding ? `${binding.accountId}:${binding.revision}:${binding.attempt}:${bmId}:${objId}` : null;
+    if (bannerKey && bannerCache.has(bannerKey)) {
+      const entry = bannerCache.get(bannerKey);
+      if (now() >= entry.expiresAt) {
+        bannerCache.delete(bannerKey);
+      } else {
+        const changed = await identityError(signal);
+        if (changed) return changed;
+        const stop = binding.beforeSend?.();
+        if (stop) return stop;
+        return { ok: true, data: { ...entry.data } };
+      }
+    }
+    if (bannerKey && bannerInflight.has(bannerKey)) {
+      const shared = await bannerInflight.get(bannerKey);
+      const changed = await identityError(signal);
+      if (changed) return changed;
+      const stop = binding.beforeSend?.();
+      if (stop) return stop;
+      if (!shared.ok && shared.abortedByCaller && !signal?.aborted) {
+        // Fall through to perform own fetch if earlier caller aborted.
+      } else {
+        return shared.ok ? { ok: true, data: { ...shared.data } } : shared;
+      }
+    }
+
+    let work;
+    const fetchBanner = async () => {
+      const res = await callBizGraphql({
+        friendlyName: bannerQuery.friendlyName,
+        docId: bannerQuery.docId,
+        crn: bannerQuery.crn,
+        bmId,
+        variables: { assetID: objId, businessID: bmId },
         signal,
         contract,
         onAuthFailure,
-        operation: 'acceptAgreement'
+        operation
       });
-      if (!gql.ok) return gql;
-      const rawData = gql.data?.data;
-      const payload = rawData?.accept_invitation ?? rawData?.bizkit_accept_invitation;
-      const returnedId = payload?.request_id ?? payload?.agreement_id ?? payload?.id;
-      const status = payload?.status ?? payload?.request_status;
-      const confirmed = returnedId === input.agreementId && payload.success !== false &&
-        (status === undefined ? payload.success === true : normalizeAgreementStatus(status) === 'accepted');
-      if (!confirmed) {
-        logLiveWarning('acceptAgreement', { stage: 'unverified-receipt' });
-        throw new Error('Missing positive agreement acceptance confirmation');
+      if (!res.ok) {
+        return signal?.aborted ? { ...res, abortedByCaller: true } : res;
       }
-      return { ok: true, data: publicAcknowledgment('acceptAgreement', input, { success: true }) };
+      const rendered = res.data?.data?.business_object_rendered_in_ui;
+      const idCandidates = [rendered?.id, rendered?.business_object_id].filter(v => v !== undefined && v !== null && String(v).trim() !== '');
+      const idMatches = idCandidates.length > 0 && idCandidates.every(v => String(v).trim() === objId);
+      if (!rendered || rendered.__typename !== 'OffsiteSignalContainerBusinessObject' || !idMatches || !numericId(rendered.primary_container_id)) {
+        return { ok: false, mismatch: true, code: 'READ_FAILED', message: '权限待核验 · 像素对象互证失败' };
+      }
+      const data = { objId, pixelId: rendered.primary_container_id };
+      if (bannerKey && bannerInflight.get(bannerKey) === work) {
+        const changed = await identityError(signal);
+        if (!changed && bannerInflight.get(bannerKey) === work) {
+          bannerCache.set(bannerKey, { data: { ...data }, expiresAt: now() + BIZ_CACHE_TTL_MS });
+        }
+      }
+      return { ok: true, data };
+    };
+
+    if (!bannerKey) {
+      return fetchBanner();
     }
-    const tokenRes = await resolveToken(contract, context.bmId, signal);
-    if (!tokenRes.ok) return tokenRes;
-    const path = buildPath(contract.path, { agreementId: input.agreementId });
-    const res = await callAdsGraph({
-      apiVersion: contract.apiVersion,
-      path,
-      method: 'POST',
-      params: { request_status: 'APPROVE' },
-      token: tokenRes.data,
-      signal,
-      contract,
-      onAuthFailure,
-      operation: 'acceptAgreement'
+    work = fetchBanner().finally(() => {
+      if (bannerInflight.get(bannerKey) === work) {
+        bannerInflight.delete(bannerKey);
+      }
     });
-    if (!res.ok) return res;
-    return { ok: true, data: publicAcknowledgment('acceptAgreement', input, res.data) };
+    bannerInflight.set(bannerKey, work);
+    return work;
   }
 
-  async function readReceiverPermissions({ input }) {
+  const pixelAcceptTransport = createPixelAcceptTransport({
+    callAdsGraph,
+    resolveToken,
+    buildPath,
+    validatePublicInput,
+    publicAcknowledgment,
+    invalidateBmCaches,
+    normalizeTransportFailure,
+    readAgreementStatus,
+    readReceiverPermissions,
+    numericId,
+    failure
+  });
+
+  async function acceptAgreement(args) {
+    return pixelAcceptTransport.acceptAgreement(args);
+  }
+
+  async function readReceiverPermissions({ input, context, contract, signal, onAuthFailure }) {
     if (!numericId(input?.targetBmId) || !numericId(input?.pixelId)) {
       return failure('INVALID_INPUT', '请核对接收方 BM 与像素编号');
     }
-    return failure('READ_FAILED', '权限待核验 · 浏览器会话缺少已核实的接收方 BM 逐像素权限读取契约');
+    if (!numericId(context?.bmId) || input.targetBmId !== context.bmId) {
+      return failure('IDENTITY_UNVERIFIED', '当前账号或 BM 范围与权限核验请求不符');
+    }
+    const targetBmId = input.targetBmId;
+    const pixelId = input.pixelId;
+    const collected = await collectBizDatasets({
+      bmId: targetBmId,
+      contract,
+      signal,
+      onAuthFailure,
+      operation: 'readReceiverPermissions',
+      pixelId
+    });
+    if (!collected.ok) return collected.error;
+    if (!collected.complete || collected.hasConflict) {
+      return failure('READ_FAILED', '权限待核验 · 资产列表分页不完整或对象映射冲突');
+    }
+    const bannerRes = await verifyCandidateBanners({
+      rows: collected.rows,
+      bmId: targetBmId,
+      pixelId,
+      contract,
+      signal,
+      onAuthFailure,
+      operation: 'readReceiverPermissions.banner',
+      errorCode: 'READ_FAILED',
+      label: '权限待核验'
+    });
+    if (!bannerRes.ok) return bannerRes.error;
+    const verifiedMatches = bannerRes.matches;
+    if (verifiedMatches.length !== 1) {
+      return failure(
+        'READ_FAILED',
+        verifiedMatches.length > 1
+          ? '权限待核验 · 同一像素命中多个数据集对象，已保守阻断'
+          : '权限待核验 · 未在当前接收方 BM 核实到该像素的有效投放权限'
+      );
+    }
+    const matched = verifiedMatches[0];
+    const isOwner = matched.relationshipToBusiness === 'OWNER' &&
+      (!matched.owningBusiness.hasRawId || matched.owningBusiness.id === targetBmId);
+    const isAgencyGranted = matched.relationshipToBusiness === 'AGENCY' &&
+      matched.viewerPermissionRequestStatus === 'GRANTED' &&
+      (!matched.owningBusiness.hasRawId || matched.owningBusiness.id !== targetBmId);
+    if (!isOwner && !isAgencyGranted) {
+      return failure('READ_FAILED', '权限待核验 · 当前接收方 BM 对该像素尚未确认具备投放权限');
+    }
+    return {
+      ok: true,
+      data: {
+        targetBmId,
+        pixelId,
+        permissions: { advertise: true, analyzeEvents: true }
+      }
+    };
   }
 
   async function readAssignmentAccount({ input, context, contract, signal, onAuthFailure }) {
@@ -1038,10 +2348,11 @@ export function createMetaSessionTransport({ sessionProvider, fetchImpl = global
     }
     const tokenRes = await resolveToken(contract, context.bmId, signal);
     if (!tokenRes.ok) return tokenRes;
-    const path = buildPath(contract.path, { adAccountId: input.adAccountId });
+    const pathRes = buildPath(contract.path, { adAccountId: input.adAccountId });
+    if (!pathRes.ok) return pathRes;
     const res = await callAdsGraph({
       apiVersion: contract.apiVersion,
-      path,
+      path: pathRes.data,
       method: 'GET',
       params: { fields: 'account_id,name,account_status,disable_reason' },
       token: tokenRes.data,
@@ -1052,11 +2363,21 @@ export function createMetaSessionTransport({ sessionProvider, fetchImpl = global
     if (!res.ok) return res;
     const accountId = extractAdAccountBusinessId(res.data);
     if (accountId !== input.adAccountId) {
-      throw new Error('Account ID mismatch');
+      return normalizeTransportFailure({
+        operation: 'readAssignmentAccount',
+        stage: 'identity-mismatch',
+        code: 'READ_FAILED',
+        message: '广告账户核验 · 返回账户编号与请求不符'
+      });
     }
     const status = res.data?.account_status;
     if (typeof status !== 'number') {
-      throw new Error('Missing account_status');
+      return normalizeTransportFailure({
+        operation: 'readAssignmentAccount',
+        stage: 'missing-status',
+        code: 'READ_FAILED',
+        message: '广告账户核验 · 响应缺少账户状态字段'
+      });
     }
     const operable = status === 1;
     const reason = operable ? '' : accountStatusReasons.get(status) || `广告账户当前不可用（状态 ${status}）`;
@@ -1077,92 +2398,61 @@ export function createMetaSessionTransport({ sessionProvider, fetchImpl = global
     const tokenRes = await resolveToken(contract, context.bmId, signal);
     if (!tokenRes.ok) return tokenRes;
     const { targetBmId, pixelId, adAccountId } = input;
-    const first = await callAdsGraph({
-      apiVersion: contract.apiVersion,
-      path: [pixelId],
-      method: 'GET',
-      params: {
-        fields: `id,permissible_ad_accounts.limit(100).business(${targetBmId}){account_id,name}`
-      },
-      token: tokenRes.data,
-      signal,
-      contract,
-      onAuthFailure,
-      operation: 'readAssignmentRelation'
-    });
-    if (!first.ok) return first;
-    if (first.data?.id !== pixelId) {
-      return failure('READ_FAILED','账户关联核验 · 返回的像素业务编号缺失或不符');
+    const relationFailure = (stage, message) => {
+      const diagnostic = { operation: 'readAssignmentRelation', stage };
+      logLiveWarning('readAssignmentRelation', { stage, channel: 'browser-session', mode: 'live', errorCode: 'READ_FAILED' });
+      return { ...failure('READ_FAILED', message), diagnostic };
+    };
+    if (!Array.isArray(contract?.path) || contract.path.length === 0) {
+      return failure('CONTRACT_UNCONFIGURED', '账户关联读取契约尚未核实');
     }
-    let container;
-    if (Object.hasOwn(first.data ?? {}, 'permissible_ad_accounts') &&
-        Array.isArray(first.data?.permissible_ad_accounts?.data)) {
-      container = first.data.permissible_ad_accounts;
-    } else if (!Object.hasOwn(first.data, 'permissible_ad_accounts')) {
-      // Meta omits empty nested edges on node reads; verify directly on /{pixelId}/shared_accounts for explicit data:[].
-      const edgeRes = await callAdsGraph({
+    const pathRes = buildPath(contract.path, { pixelId });
+    if (!pathRes.ok) return pathRes;
+    const pathSegments = pathRes.data;
+    const edgePath = '/' + [contract.apiVersion, ...pathSegments].join('/');
+    const seenCursors = new Set();
+    let after;
+    let linked = false;
+    for (;;) {
+      const page = await callAdsGraph({
         apiVersion: contract.apiVersion,
-        path: [pixelId, 'shared_accounts'],
+        path: pathSegments,
         method: 'GET',
         params: {
           business: targetBmId,
-          fields: 'account_id,name',
-          limit: '100'
+          fields: 'id,account_id,name',
+          limit: '100',
+          ...(after ? { after } : {})
         },
         token: tokenRes.data,
         signal,
         contract,
         onAuthFailure,
-        operation: 'readAssignmentRelation.shared_accounts',
+        operation: after ? 'readAssignmentRelation.next' : 'readAssignmentRelation',
         edgeParentId: pixelId
       });
-      if (!edgeRes.ok) return edgeRes;
-      if (!Array.isArray(edgeRes.data?.data)) throw new Error('Missing permissible_ad_accounts list');
-      container = edgeRes.data;
-    } else {
-      throw new Error('Missing permissible_ad_accounts list');
-    }
-    const seenCursors = new Set();
-    let linked = false;
-    for (;;) {
-      const pageInfo = normalizePageInfo(container, {
-        edgePath: '/' + [contract.apiVersion, pixelId, 'shared_accounts'].join('/'),
-        businessId: targetBmId
-      });
-      if (pageInfo.has_next_page === undefined || (pageInfo.has_next_page && (!pageInfo.end_cursor || seenCursors.has(pageInfo.end_cursor)))) {
-        return failure('READ_FAILED','账户关联核验 · 分页范围或游标无法核实');
+      if (!page.ok) return page;
+      if (!Array.isArray(page.data?.data)) {
+        return relationFailure('invalid-edge-list', '账户关联核验 · 响应缺少广告账户关联清单');
       }
-      for (const row of container.data) {
+      const pageInfo = normalizePageInfo(page.data, { edgePath, businessId: targetBmId });
+      if (pageInfo.has_next_page === undefined ||
+          (pageInfo.has_next_page && (!pageInfo.end_cursor || seenCursors.has(pageInfo.end_cursor)))) {
+        return relationFailure('invalid-paging', '账户关联核验 · 分页范围或游标无法核实');
+      }
+      for (const row of page.data.data) {
         const id = extractAdAccountBusinessId(row);
-        if (!id) throw new Error('Unidentifiable ad account');
+        if (!id) {
+          return relationFailure('unidentifiable-account', '账户关联核验 · 清单含无法识别业务编号的广告账户');
+        }
         if (id === adAccountId) {
           linked = true;
           break;
         }
       }
-      if (linked) break;
-      if (!pageInfo.has_next_page) break;
+      if (linked || !pageInfo.has_next_page) break;
       seenCursors.add(pageInfo.end_cursor);
-      const next = await callAdsGraph({
-        apiVersion: contract.apiVersion,
-        path: [pixelId, 'shared_accounts'],
-        method: 'GET',
-        params: {
-          business: targetBmId,
-          fields: 'account_id,name',
-          limit: '100',
-          after: pageInfo.end_cursor
-        },
-        token: tokenRes.data,
-        signal,
-        contract,
-        onAuthFailure,
-        operation: 'readAssignmentRelation.next',
-        edgeParentId: pixelId
-      });
-      if (!next.ok) return next;
-      if (!Array.isArray(next.data?.data)) throw new Error('Missing shared_accounts page');
-      container = next.data;
+      after = pageInfo.end_cursor;
     }
     return {
       ok: true,
@@ -1181,10 +2471,11 @@ export function createMetaSessionTransport({ sessionProvider, fetchImpl = global
     if (bad) return bad;
     const tokenRes = await resolveToken(contract, context.bmId, signal);
     if (!tokenRes.ok) return tokenRes;
-    const path = buildPath(contract.path, { pixelId: input.pixelId });
+    const pathRes = buildPath(contract.path, { pixelId: input.pixelId });
+    if (!pathRes.ok) return pathRes;
     const res = await callAdsGraph({
       apiVersion: contract.apiVersion,
-      path,
+      path: pathRes.data,
       method: 'POST',
       params: {
         method: 'POST',
@@ -1197,7 +2488,17 @@ export function createMetaSessionTransport({ sessionProvider, fetchImpl = global
       onAuthFailure,
       operation: 'assignPixel'
     });
+    invalidateBmCaches([input.targetBmId]);
     if (!res.ok) return res;
+    if (res.data?.success !== true) {
+      return normalizeTransportFailure({
+        operation: 'assignPixel',
+        stage: 'unverified-receipt',
+        method: 'POST',
+        code: 'RESULT_UNKNOWN',
+        message: '提交结果待核验 · 广告账户分配回执缺少明确成功标识'
+      });
+    }
     return { ok: true, data: publicAcknowledgment('assignPixel', input, res.data) };
   }
 
@@ -1219,40 +2520,135 @@ export function createMetaSessionTransport({ sessionProvider, fetchImpl = global
     assignPixel
   };
 
+  function recordSuccessDiagnostic(operation, result, startedAt) {
+    const durationMs = Math.max(0, Math.round(Date.now() - startedAt));
+    const itemCount = operation === 'verifyIdentity' && Array.isArray(result.data?.businesses)
+      ? result.data.businesses.length
+      : Array.isArray(result.data?.items)
+        ? result.data.items.length
+        : undefined;
+    const hasNextPage = typeof result.data?.page_info?.has_next_page === 'boolean'
+      ? result.data.page_info.has_next_page
+      : undefined;
+    recordDiagnostic({
+      operation,
+      stage: 'done',
+      channel: 'browser-session',
+      mode: 'live',
+      durationMs,
+      ...(itemCount !== undefined ? { itemCount } : {}),
+      ...(hasNextPage !== undefined ? { hasNextPage } : {}),
+      ...(operation === 'verifyIdentity' ? { identityVerified: true } : {}),
+      ok: true
+    });
+  }
+
   return async function metaSessionTransport(request) {
-    const { operation, input = {}, context = {}, contract } = request;
-    if (request.signal?.aborted) return failure('IDENTITY_UNVERIFIED', '操作环境已切换');
-    if (operation === 'verifyIdentity') {
-      verificationAttempt++;
-      verifiedIdentity = null;
-    }
-    const attempt = verificationAttempt;
-    await ensureMetaNetRules();
-    const currentUserId = await sessionProvider.getCurrentUserId();
-    if (!numericId(currentUserId)) return failure('LOGIN_REQUIRED', '未检测到当前浏览器的 Facebook 登录会话');
-    const signal = request.signal ? AbortSignal.any([request.signal]) : new AbortController().signal;
-    const beforeSend = () => request.beforeSend?.({accountId:currentUserId,bmId:input.bmId ?? context.bmId});
-    const stop = beforeSend();
-    if (stop) return stop;
-    const binding = { accountId: currentUserId, revision: revision(), attempt, beforeSend };
-    requestIdentities.set(signal, binding);
-    if (operation !== 'verifyIdentity') {
-      const scopeError = resolveScopeError(operation, input, context, currentUserId);
-      if (scopeError) return scopeError;
-      if (verifiedIdentity?.accountId !== currentUserId || verifiedIdentity.bmId !== context.bmId ||
-          verifiedIdentity.role !== context.role || verifiedIdentity.revision !== binding.revision) {
-        return failure('IDENTITY_UNVERIFIED', '请先核实当前账号和 BM');
-      }
-    }
-    const handler = handlers[operation];
-    if (!handler) return failure('CONTRACT_UNCONFIGURED', '契约未配置');
-    const onAuthFailure = () => sessionProvider.invalidate(currentUserId);
+    const { operation, input = {}, context = {}, contract } = request ?? {};
+    const startedAt = Date.now();
+    const method = (contract?.method === 'POST' || ['sharePixel', 'acceptAgreement', 'assignPixel'].includes(operation))
+      ? 'POST'
+      : 'GET';
+    let signal = null;
     try {
+      if (request?.signal?.aborted) {
+        return normalizeTransportFailure({
+          operation,
+          stage: 'aborted',
+          method,
+          code: 'IDENTITY_UNVERIFIED',
+          message: '操作环境已切换',
+          ...(operation === 'verifyIdentity' ? { identityVerified: false } : {})
+        });
+      }
+      if (operation === 'verifyIdentity') {
+        verificationAttempt++;
+        verifiedIdentity = null;
+        clearSessionCaches();
+      }
+      const attempt = verificationAttempt;
+      await ensureMetaNetRules();
+      const currentUserId = await sessionProvider.getCurrentUserId();
+      if (!numericId(currentUserId)) {
+        return normalizeTransportFailure({
+          operation,
+          stage: 'login-check',
+          method,
+          code: 'LOGIN_REQUIRED',
+          message: '未检测到当前浏览器的 Facebook 登录会话',
+          ...(operation === 'verifyIdentity' ? { identityVerified: false } : {})
+        });
+      }
+      signal = request?.signal ? AbortSignal.any([request.signal]) : new AbortController().signal;
+      const beforeSend = () => request?.beforeSend?.({ accountId: currentUserId, bmId: input.bmId ?? context.bmId });
+      const stop = beforeSend();
+      if (stop) return stop;
+      const binding = { accountId: currentUserId, revision: revision(), attempt, beforeSend };
+      requestIdentities.set(signal, binding);
+      if (operation !== 'verifyIdentity') {
+        const scopeError = resolveScopeError(operation, input, context, currentUserId);
+        if (scopeError) {
+          return normalizeTransportFailure({
+            operation,
+            stage: 'scope-check',
+            method,
+            failureResult: scopeError
+          });
+        }
+        const bmAllowed = verifiedIdentity?.bmLocked
+          ? verifiedIdentity.bmId === context.bmId
+          : Boolean(verifiedIdentity?.businesses?.has(context.bmId));
+        const roleAllowed = verifiedIdentity?.roleLocked
+          ? verifiedIdentity.role === context.role
+          : (context.role === 'A' || context.role === 'B');
+        if (verifiedIdentity?.accountId !== currentUserId || !bmAllowed || !roleAllowed ||
+            verifiedIdentity.revision !== binding.revision) {
+          return normalizeTransportFailure({
+            operation,
+            stage: 'identity-check',
+            method,
+            code: 'IDENTITY_UNVERIFIED',
+            message: '请先核实当前账号和 BM'
+          });
+        }
+      }
+      const handler = handlers[operation];
+      if (!handler) {
+        return normalizeTransportFailure({
+          operation,
+          stage: 'contract-check',
+          method,
+          code: 'CONTRACT_UNCONFIGURED',
+          message: '契约未配置'
+        });
+      }
+      const onAuthFailure = () => {
+        clearSessionCaches();
+        sessionProvider.invalidate(currentUserId);
+      };
       const result = await handler({ input, context, contract, signal, onAuthFailure });
       const changed = await identityError(signal);
-      if (changed) return changed;
+      if (changed) {
+        return normalizeTransportFailure({
+          operation,
+          stage: 'identity-changed',
+          method,
+          failureResult: changed,
+          ...(operation === 'verifyIdentity' ? { identityVerified: false } : {})
+        });
+      }
       if (!result.ok) {
-        if (!result.diagnostic) logLiveWarning(operation, { stage: 'operation-failed' });
+        if (!result.diagnostic && !isFailureRecorded(result)) {
+          logLiveWarning(operation, {
+            stage: 'operation-failed',
+            channel: 'browser-session',
+            mode: 'live',
+            errorCode: result.code,
+            throttled: result.code === 'RATE_LIMITED',
+            ...(Number.isFinite(result.retryAt) ? { retryAt: result.retryAt } : {}),
+            ...(operation === 'verifyIdentity' ? { identityVerified: false } : {})
+          });
+        }
         if (globalStops.has(result.code) && result.code !== 'RATE_LIMITED') {
           verificationAttempt++;
           verifiedIdentity = null;
@@ -1260,16 +2656,43 @@ export function createMetaSessionTransport({ sessionProvider, fetchImpl = global
         }
         return result;
       }
-      if (operation === 'verifyIdentity') verifiedIdentity = {
-        accountId:currentUserId, revision:binding.revision, bmId:result.data.bmId, role:result.data.role
-      };
+      if (operation === 'verifyIdentity') {
+        const businesses = new Set(
+          (Array.isArray(result.data.businesses) ? result.data.businesses : [])
+            .map(entry => entry?.id)
+            .filter(numericId)
+        );
+        if (numericId(result.data.bmId)) businesses.add(result.data.bmId);
+        verifiedIdentity = {
+          accountId: currentUserId,
+          revision: binding.revision,
+          bmId: result.data.bmId,
+          role: result.data.role,
+          businesses,
+          bmLocked: numericId(input?.bmId),
+          roleLocked: input?.role === 'A' || input?.role === 'B'
+        };
+      }
+      recordSuccessDiagnostic(operation, result, startedAt);
       return result;
     } catch (error) {
-      const changed = await identityError(signal);
-      if (changed) return changed;
-      logLiveWarning(operation, { stage: 'operation-exception' });
-      if (error?.failure) return error.failure;
-      throw error;
+      const changed = signal ? await identityError(signal).catch(() => null) : null;
+      if (changed) {
+        return normalizeTransportFailure({
+          operation,
+          stage: 'identity-changed',
+          method,
+          failureResult: changed,
+          ...(operation === 'verifyIdentity' ? { identityVerified: false } : {})
+        });
+      }
+      return normalizeTransportFailure({
+        operation,
+        stage: 'operation-exception',
+        method,
+        error,
+        ...(operation === 'verifyIdentity' ? { identityVerified: false } : {})
+      });
     }
   };
 }

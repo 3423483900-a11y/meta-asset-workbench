@@ -27,3 +27,13 @@ Blocked by: 无
 续页的资产须能归属已确认的协议。权限回查须能归属同一 P1 和目标 BM。若只获得当前操作者的通用权限，记录「已接受，待验证」，暂缓以该记录进入广告账户分配。
 
 当前 Browser Session 对 B 的逐像素权限回查直接提示「权限待核验」，网络请求数为 0。02 的真实正例由获授权的操作员在 Meta 支持的渠道逐个核实 B 对相应 P1 的投放广告、查看与分析事件两项权限，记录来源、范围和时间。取得并复核可供插件读取的同等契约后，再启用该通道的自动回查。
+
+
+### 2026-11-30 真机单次正例归档（`S3-LIVE-02-20261130`）
+
+- **通道与时间**：`browser-session` 只读 + Meta 原生 BM `/legal/technology_terms` 人工条款确认 · `2026-11-30`（脱敏代号 `BM_A`、`BM_B`、`P1_TEST`、`OBJ1_TEST`）
+- **ADR-0005 决策 A/B 落地实测**：
+  - B 端只读识别通过 `28742733598710547`（未筛选全量分页至 `has_next_page === false`）+ `28652392467728708`（待接受资产提示）+ `27883096114632444`（`P1 ↔ OBJ1` 互证）在真机稳定识别单资产待接受（`agreementId = P1`，展示「待 B 接受」）；
+  - 插件内接受写操作按 ADR-0005 决策 A 明确返回 `NATIVE_ACCEPT_REQUIRED` 阻断，并引导至 Meta 原生 BM `/legal/technology_terms` 条款页完成人工接受（插件侧无依据写契约保持 `null`）。
+- **写后结果**：原生接受后刷新工作台，B 端资产列表自动出现 `P1_TEST`，并通过 `readReceiverPermissions`（`AGENCY` + `viewer_permission_request_status === 'GRANTED'` + `owning_business.id !== targetBmId` + `P1 ↔ OBJ1` 五项互证）完成等效投放权限核验。
+- **历史防重与未测反例**：既有历史防重占位与未核实记录保持原样；官方 Graph `v24.0` 多资产整份共享协议 `POST /{agreementId}` 正例与反例错误码映射继续独立保留待补证（`error_mapping: null`）。[写契约归档](../prototype-write-contracts.json)

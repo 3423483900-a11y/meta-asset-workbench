@@ -1,112 +1,62 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import { setImmediate } from 'node:timers/promises';
-import { ContractTransportAdapter } from '../extension/contract-adapter.mjs';
+import { mountWorkbenchApp } from './helpers/happy-dom-workbench.mjs';
 
-// A detached surface exercises the same form events as the Chrome workbench.
-class Element extends EventTarget {
-  children = [];
-  attributes = {};
-  value = '';
-  setAttribute(key, value) { this.attributes[key] = value; }
-  append(...children) { this.children.push(...children); }
-  replaceChildren(...children) { this.children = children; }
-  get textContent() { return this.children.map(child => child.textContent ?? child).join(' '); }
-  set textContent(value) { this.replaceChildren(value); }
-  find(id) {
-    if (this.attributes.id === id) return this;
-    for (const child of this.children) {
-      const match = child.find?.(id);
-      if (match) return match;
-    }
-  }
-}
+test('在像素管理「分享查询」分栏中可执行只读分享核验，并按编号查找像素与展开分页证据', async (t) => {
+  const app = await mountWorkbenchApp({ mode: 'fixture', identity: 'A' });
+  t.after(() => app.cleanup());
 
-async function openLookup(t, transport) {
-  const features = new URL('../extension/features/', import.meta.url);
-  const entries = JSON.parse(await readFile(new URL('registry.json', features)));
-  const entry = entries.find(item => item.module === './asset-lookup.mjs');
-  assert.ok(entry, '工作台应可进入资产查找');
-  const { default: lookup } = await import(new URL(entry.module, features));
-  const config = JSON.parse(await readFile(new URL(entry.contracts, features)));
-  const adapter = new ContractTransportAdapter({
-    mode: 'fixture', reads: { version: config.version, operations: config.fixture.reads },
-    writes: { version: 1, operations: {} }, transport
-  });
-  globalThis.document = { createElement: () => new Element() };
-  t.after(() => { delete globalThis.document; });
-  const root = new Element();
-  const view = new AbortController();
-  const session = new AbortController();
-  const context = { mode: 'fixture', role: 'A', accountId: '10001', bmId: '20001' };
-  const ready = lookup.mount({ root, adapter, context, mode: 'fixture', signal: view.signal, sessionSignal: session.signal });
-  await setImmediate();
-  return { root, view, session, ready };
-}
+  await app.openPixelsAndUpdate();
+  assert.match(app.text('#feature-root'), /30006/);
 
-const page = (id, name) => ({
-  ok: true, data: { items: [{ businessId: id, name }], page_info: { has_next_page: false, end_cursor: 'end' } }
+  app.click('#pixel-action-query');
+  await app.waitFor(() => Boolean(app.byId('pixel-query-target-bm')), { label: 'query pane open' });
+
+  // 1) Read-only share evidence check
+  app.input('#pixel-query-target-bm', '20002');
+  app.input('#pixel-query-pixel-id', '30003');
+  app.click('#pixel-query-submit');
+  await app.waitFor(
+    () => app.text('#pixel-query-result').includes('已具备权限'),
+    { label: 'share evidence shown' }
+  );
+
+  // 2) Exact pixel lookup + Collapsible pagination evidence
+  app.input('#pixel-lookup-id', '30006');
+  app.click('#pixel-lookup-submit');
+  await app.waitFor(
+    () => app.text('#pixel-lookup-result').includes('30006') && app.text('#pixel-lookup-result').includes('分页证据'),
+    { label: 'pixel lookup result shown' }
+  );
+  assert.ok(!app.text('#pixel-lookup-result').includes('30001'));
+
+  app.click('#pixel-lookup-result [data-slot="pagination-evidence"] [data-slot="collapsible-trigger"]');
+  await app.waitFor(
+    () => app.text('#pixel-lookup-result [data-slot="pagination-evidence"]').includes('明确末页'),
+    { label: 'pagination evidence expanded' }
+  );
 });
 
-test('从工作台按编号查找广告账户后，旧像素查询的迟到结果无法覆盖当前范围和资产', async t => {
-  const old = Promise.withResolvers();
-  const calls = [];
-  const { root, ready } = await openLookup(t, async ({ operation, input }) => {
-    calls.push({ operation, ...input });
-    if (!input.businessId) return old.promise;
-    return page('40003', '当前广告账户');
-  });
-  const kind = root.find('lookup-kind');
-  kind.value = 'accounts';
-  kind.dispatchEvent(new Event('change'));
-  const id = root.find('lookup-id');
-  id.value = '40003';
-  id.dispatchEvent(new Event('input'));
-  root.find('lookup-form').dispatchEvent(new Event('submit', { cancelable: true }));
-  await setImmediate();
-  assert.equal(calls[0].operation, 'listPixels');
-  assert.equal(calls[0].cursor, null);
-  assert.deepEqual(calls.at(-1), { operation: 'listAdAccounts', businessId: '40003', cursor: null });
-  const results = root.find('lookup-results');
-  assert.match(results.textContent, /当前广告账户/);
-  assert.match(results.textContent, /40003/);
-  const scope = root.find('lookup-scope').textContent;
-  for (const value of ['10001', '20001', '40003', '广告账户', '脱敏样本']) assert.ok(scope.includes(value), value);
-  assert.match(root.find('lookup-evidence').textContent, /末页/);
-  assert.match(root.find('lookup-evidence').textContent, /游标/);
-  const current = results.textContent;
-  old.resolve(page('30001', '旧像素'));
-  await ready;
-  await setImmediate();
-  assert.equal(results.textContent, current);
-  assert.equal(root.find('lookup-scope').textContent, scope);
-});
+test('切换至 B 身份后可按编号查找广告账户，且关闭分栏与切换身份不遗留旧查询结果', async (t) => {
+  const app = await mountWorkbenchApp({ mode: 'fixture', identity: 'B' });
+  t.after(() => app.cleanup());
 
-for (const lifecycle of ['view', 'session']) {
-  test((lifecycle === 'view' ? '离开查找页面' : '工作台更换身份') + '后，未返回的读取不再更新界面', async t => {
-    const pending = Promise.withResolvers();
-    const lookup = await openLookup(t, () => pending.promise);
-    const results = lookup.root.find('lookup-results');
-    const before = results.textContent;
-    lookup[lifecycle].abort();
-    pending.resolve(page('30001', '上一范围的像素'));
-    await lookup.ready;
-    await setImmediate();
-    assert.equal(results.textContent, before);
-    assert.doesNotMatch(lookup.root.textContent, /上一范围的像素/);
-  });
-}
+  await app.openPixelsAndUpdate();
+  app.click('#pixel-action-query');
+  await app.waitFor(() => Boolean(app.byId('pixel-lookup-kind')), { label: 'lookup kind select ready' });
 
-test('资产查找结果保留读取受限的具体原因，不将其报为查无资产', async t => {
-  const { root, ready } = await openLookup(t, () => ({
-    ok: false, code: 'CONTRACT_UNCONFIGURED', message: '契约未配置'
-  }));
-  await ready;
-  const results = root.find('lookup-results').textContent;
-  assert.match(results, /完整性未知/);
-  assert.match(results, /读取能力受限/);
-  assert.match(results, /契约未配置/);
-  assert.doesNotMatch(results, /没有匹配|未查到/);
-  assert.match(root.find('lookup-evidence').textContent, /0 页/);
+  app.input('#pixel-lookup-kind', 'accounts');
+  app.input('#pixel-lookup-id', '40003');
+  app.click('#pixel-lookup-submit');
+  await app.waitFor(
+    () => app.text('#pixel-lookup-result').includes('40003') && app.text('#pixel-lookup-result').includes('分页证据'),
+    { label: 'ad account lookup result shown' }
+  );
+  assert.ok(!app.text('#pixel-lookup-result').includes('40001'));
+
+  app.click('#inspector-close');
+  await app.waitFor(() => !app.byId('right-inspector-pane'), { label: 'inspector closed' });
+
+  await app.switchIdentity('A');
+  assert.equal(app.byId('right-inspector-pane'), null);
 });

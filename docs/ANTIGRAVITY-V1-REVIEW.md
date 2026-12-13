@@ -1,6 +1,6 @@
 # V1 真实写入前的代码审查与整改提案
 
-**审批人** Antigravity　　**状态** 阶段 1、2 已完成离线整改，阶段 3 待线上补证　　**日期** 2026-11-27
+**审批人** Antigravity　　**状态** 阶段 1–3 已完成，V1 已满足放行评审条件（V2 仍待放行后单独启动）　　**日期** 2026-11-30
 
 **审批结论**　Antigravity 同意按阶段 1、2 的顺序整改并做离线回归，附四项条件。V1 真实批量写入继续暂缓，待阶段 3 的 01–03 真实业务正例齐备并复核后另行决定。[审批回执与四项条件](#antigravity-审批回执)
 
@@ -80,3 +80,47 @@ node qa/chrome-assign.mjs
 ```
 
 **放行条件。** 01–03 仍由具备相应测试资产权限的操作员分别补齐写前状态、一次操作的回执、同一资产的写后证据及核验时间。人工取得的业务正例须注明通道，插件实际读取能力另列验证结果。保留已发未知记录及原组合的防重，按三票的验收条件复核后，再决定 V1 批量写入和 V2 排期。
+
+
+## 阶段 3 实证闭环与 V1 放行评审材料（2026-11-30）
+
+基于基线提交 `ff2595abdbc572b3b2bf546eabc105212840ca4a` 完成阶段 3（`S3-01` ~ `S3-04`）：所有 Browser Session 通道 `doc_id` 均外置到 [session-contracts.json](../extension/config/session-contracts.json)，传输层零硬编码；01–03 三票脱敏真机正例均已实测归档。
+
+### 1. 01–03 真机单次正例实证索引
+
+| 补证票 | 实证编号 | 通道 | 写前 / 写入 / 写后脱敏结论 | 归档位置 |
+| --- | --- | --- | --- | --- |
+| 01 · 像素分享 | `S3-LIVE-01-20261130` | `browser-session` | 写前经 `28742733598710547` + `27883096114632444` 完成 `P1 ↔ OBJ1` 互证及合作伙伴页三分区空命中核验；一次发送 `BizKitSettingsAddPartnerToAssetMutation`（`27839253259098711`）命中 `results` 成功回执；A 端回查「已处理 · 已完成 · 分享回执 · 直接共享」（0 告警），B 端资产列表实测新增 `P1_TEST`（归属 `BM_A`） | [01 补证](../.scratch/pixel-sharing/issues/01-share-permissions.md) · [写契约归档](../.scratch/pixel-sharing/prototype-write-contracts.json) |
+| 02 · 接受共享协议 | `S3-LIVE-02-20261130` | `browser-session` 只读 + 原生 `/legal/technology_terms` 人工接受 | B 端通过 `28742733598710547` + `28652392467728708` + `27883096114632444` 真机识别单资产待接受（`agreementId = P1`）；插件内接受按 ADR-0005 决策 A 返回 `NATIVE_ACCEPT_REQUIRED` 阻断并引导至 `/legal/technology_terms` 人工确认；原生接受后刷新工作台，B 端列表自动出现该像素并通过 `readReceiverPermissions` 等效权限核验 | [02 补证](../.scratch/pixel-sharing/issues/02-accept-agreement.md) · [写契约归档](../.scratch/pixel-sharing/prototype-write-contracts.json) |
+| 03 · 广告账户分配 | `S3-LIVE-03-20261130` | `browser-session` | 写前通过 `readReceiverPermissions`、`readAssignmentAccount` 与直连 `GET /{pixelId}/shared_accounts` 确认尚未关联；通过 `POST /v16.0/{pixelId}/shared_accounts`（表单体 `business` + `account_id`）一次写入成功，写后直连回查翻绿「已处理 · 已关联」 | [03 补证](../.scratch/pixel-sharing/issues/03-account-assignment.md) · [写契约归档](../.scratch/pixel-sharing/prototype-write-contracts.json) |
+
+### 2. ADR-0005 架构决策引用
+
+详见 [ADR-0005（Browser Session 通道 BizKit 数据集语义与只读/写入口径）](adr/0005-browser-session-bizkit-dataset-semantics.md)：
+- **决策 A**：Browser Session 通道兼容单资产待接受模型，接受条款操作返回 `NATIVE_ACCEPT_REQUIRED` 引导至原生 `/legal/technology_terms` 页完成，插件内零写入提交。
+- **决策 B**：Browser Session B 端权限等效口径，在满足五项映射（`accountId + bmId + 资产类型 + P1 + OBJ1`）与完整未筛选分页的前提下，以 `OWNER` 或 `AGENCY && GRANTED && owning_business.id !== bmId` 判定已具备所需投放权限，严禁使用人员级 `assignedUsers`。
+- **决策 C（已修正）**：A 端 `readShareEvidence` 切换至 `P1 ↔ OBJ1` 互证 + 同源合作伙伴页 HTML `data-sjs` 三分区（`fullControlPartners`、`partialAccessPartners`、`pendingPartners`）6 级判定；`did_pass_policy === false` 仅作前端 UI 按钮置灰标记 `uiPolicyBlocked: true`，不再阻断三分区完整空命中时的入队。
+- **决策 D**：A 端 `writes.sharePixel` 外置切换为 `BizKitSettingsAddPartnerToAssetMutation`（`27839253259098711`），写前强制 `sourceBmId !== targetBmId` 与 `P1 ↔ OBJ1` 只读互证，严格核验 `results` 数组或单对象回执；失败/策略拒绝分别落为 `ITEM_FAILED` / `SOURCE_RESTRICTED`，缺失/不明落为 `RESULT_UNKNOWN`。
+
+### 3. 双通道读写能力核验矩阵
+
+| 业务操作 | Browser Session 通道（真机核验） | 官方 Graph `v24.0` 通道 | Fixture 通道 | 备注 |
+| --- | --- | --- | --- | --- |
+| `verifyIdentity` / `listPixels` / `listAdAccounts` / `checkShareSource` | 已核实（`adsmanager-graph` `v16.0` POST 表单体 + 会话凭证校验） | 保留既有契约 | 完整模拟 | 凭证零 URL 泄露，已通过全量回归 |
+| `readShareEvidence`（A 端） | 已核实（`28742733598710547` + `27883096114632444` + 同源合作伙伴页 `data-sjs` 三分区，S3-LIVE-01） | 保留既有 `GET /{pixelId}/agencies` | 完整模拟 | 缺分区/未末页/冲突均严格 `READ_FAILED` |
+| `sharePixel`（A 端） | 已核实（`27839253259098711`，S3-LIVE-01 正例通过；`error_mapping: null`） | 保留既有 `POST /{pixelId}/agencies` | 完整模拟 | 同 BM 拦截；写前互证失败零写请求 |
+| `listPendingAgreements` / `listAgreementAssets` / `readAgreementStatus`（B 端） | 已核实（`28742733598710547` + `28652392467728708` + `27883096114632444`，S3-LIVE-02） | 保留既有契约 | 完整模拟 | 单资产 `agreementId = P1` 归一 |
+| `acceptAgreement`（B 端） | 明确原生引导阻断（`NATIVE_ACCEPT_REQUIRED` -> `/legal/technology_terms`，S3-LIVE-02） | 保留既有 `POST /{agreementId}` | 完整模拟 | 插件内零写入，原生接受后可刷新核验 |
+| `readReceiverPermissions`（B 端） | 已核实（`28742733598710547` + `27883096114632444` 五项互证等效权限，S3-LIVE-02） | 保留既有契约 | 完整模拟 | 严禁读取人员级 `assignedUsers` |
+| `readAssignmentAccount` / `readAssignmentRelation`（B 端） | 已核实（直连 `GET /{pixelId}/shared_accounts` + 完整分页，S3-LIVE-03） | 保留既有契约 | 完整模拟 | `READ_FAILED` 保留脱敏诊断 |
+| `assignPixel`（B 端） | 已核实（`POST /v16.0/{pixelId}/shared_accounts`，S3-LIVE-03 正例通过；`error_mapping: null`） | 保留既有契约 | 完整模拟 | 写入后直连回查「已关联」 |
+
+### 4. V1 放行评审结论与 V2 边界声明
+
+- **V1 满足全部放行条件**：阶段 1–3 安全底线（P1-1..P1-6）、`S3-00`–`S3-04` 及收尾单 `S3-04b` 全部闭环，`01–03` 三票脱敏真机正例均已归档；未实测到的服务端具体错误码映射诚实保留 `null`，待后续真实运营中遇错再按现有诊断与归档规范补录。
+- **双轴 `/code-review` 收尾状态（基线 `ff2595ab`，`S3-04b` 已关闭）**：
+  - **P0（0 项）**：无阻断问题；
+  - **P1-1（已关闭 · `S3-04b`）**：[meta-session-transport.mjs](../extension/meta-session-transport.mjs) `readReceiverPermissions` 中 `isAgencyGranted` 已收紧为严格要求 `numericId(matched.owningBusiness.id) && matched.owningBusiness.id !== targetBmId`，移除 `!hasRawId` 宽容分支，并补齐缺失 `owning_business.id` 返回 `READ_FAILED` 反例单测；
+  - **P1-2（已关闭 · `S3-04b`）**：[meta-session-transport.mjs](../extension/meta-session-transport.mjs) `parseBizDatasetEdge` 已收紧为严格要求 `assetTypeRes.value` 非空且属于 `['EVENTS_DATASET_NEW', 'PIXEL']`（缺失判 `conflict: true` fail-closed），并补齐缺失资产类型反例单测；
+  - **P2-1（已关闭 · `S3-04b`）**：[session-contracts.json](../extension/config/session-contracts.json) `reads.readAssignmentRelation` 已对齐 `path: ["{pixelId}", "shared_accounts"]` 并移除残留未用的 `graphql` 字段，`readAssignmentRelation` 已改用 `buildPath(contract.path, { pixelId })`；其余代码结构整理建议（P2 重构项）不影响正确性与安全边界，延后按需处理。
+- **V2 保持冻结**：在 V1 放行决策正式批准后，**公共主页管理员授权**与 **BM 成员邀请**再依照 [V1 阶段复盘与 V2 接入清单](V1-RETRO.md#v2-接入清单) 单独启动规格与测试资产补证。

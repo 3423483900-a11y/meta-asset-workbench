@@ -41,18 +41,66 @@ function claimScope(storage, prefix, locks, enter) {
   };
 }
 const businessId = value => typeof value === 'string' && /^\d+$/.test(value);
+const scopeId = value => typeof value === 'string' && /^(?:\d+|ACCOUNT|PERSONAL)$/.test(value);
+const V1_KINDS = new Set(['share', 'assign']);
 
-function confirmedItems(items, kind) {
+export const QUEUE_POLICIES = Object.freeze({
+  share: Object.freeze({ delayRange: Object.freeze([2000, 5000]), maxItems: Infinity }),
+  assign: Object.freeze({ delayRange: Object.freeze([2000, 5000]), maxItems: Infinity }),
+  bm_connect: Object.freeze({ delayRange: Object.freeze([2000, 5000]), maxItems: 100 }),
+  bm_invite: Object.freeze({ delayRange: Object.freeze([5000, 12000]), maxItems: 15 }),
+  bm_remove_member: Object.freeze({ delayRange: Object.freeze([5000, 12000]), maxItems: 15 }),
+  bm_remove_ad_account: Object.freeze({ delayRange: Object.freeze([2000, 5000]), maxItems: 50 }),
+  bm_add_page: Object.freeze({ delayRange: Object.freeze([5000, 12000]), maxItems: 15 }),
+  bm_add_ad_account: Object.freeze({ delayRange: Object.freeze([5000, 12000]), maxItems: 15 }),
+  page_auth: Object.freeze({ delayRange: Object.freeze([5000, 12000]), maxItems: 15 })
+});
+
+function resolveDelayRange(override, fallback) {
+  if (override === undefined) return fallback;
+  if (!Array.isArray(override) || override.length !== 2 ||
+      !Number.isFinite(override[0]) || !Number.isFinite(override[1]) ||
+      override[0] < 0 || override[1] < override[0]) {
+    throw new Error('批次间隔配置无效');
+  }
+  return [override[0], override[1]];
+}
+
+function resolveMaxItems(override, fallback) {
+  if (override === undefined) return fallback;
+  if (!Number.isInteger(override) || override <= 0) {
+    throw new Error('单批上限配置无效');
+  }
+  return override;
+}
+
+function confirmedItems(items, kind, maxItems = Infinity) {
   if (!Array.isArray(items) || !items.length) throw new Error('请先选择批次项目');
+  if (items.length > maxItems) throw new Error(`单批最多仅支持 ${maxItems} 项，请分批提交`);
   const pairs = new Set();
+  if (V1_KINDS.has(kind)) {
+    return items.map(item => {
+      if (!businessId(item?.pixelId) || !businessId(item?.targetId)) throw new Error('业务编号无效');
+      if (kind === 'share' && item.targetId !== items[0].targetId) throw new Error('每批仅能核对一个目标 BM');
+      const key = item.pixelId + '.' + item.targetId;
+      if (pairs.has(key)) throw new Error('批次包含重复项目');
+      pairs.add(key);
+      const skipped = item.status === 'skipped';
+      return {...structuredClone(item), status: skipped ? 'skipped' : 'queued', reason: skipped ? item.reason ?? '' : ''};
+    });
+  }
   return items.map(item => {
-    if (!businessId(item?.pixelId) || !businessId(item?.targetId)) throw new Error('业务编号无效');
-    if (kind === 'share' && item.targetId !== items[0].targetId) throw new Error('每批仅能核对一个目标 BM');
-    const key = item.pixelId + '.' + item.targetId;
-    if (pairs.has(key)) throw new Error('批次包含重复项目');
-    pairs.add(key);
+    const itemKey = typeof item?.itemKey === 'string' ? item.itemKey.trim() : '';
+    if (!itemKey) throw new Error('项目标识无效');
+    if (pairs.has(itemKey)) throw new Error('批次包含重复项目');
+    pairs.add(itemKey);
     const skipped = item.status === 'skipped';
-    return {...structuredClone(item), status: skipped ? 'skipped' : 'queued', reason: skipped ? item.reason ?? '' : ''};
+    return {
+      ...structuredClone(item),
+      itemKey,
+      status: skipped ? 'skipped' : 'queued',
+      reason: skipped ? item.reason ?? '' : ''
+    };
   });
 }
 
@@ -60,13 +108,19 @@ function confirmedItems(items, kind) {
  * not to a drawer. Closing the view detaches its listener; ending the session closes the queue.
  * Browser localStorage isolates each Chrome profile, with a separate record per confirmed batch. */
 export function openBatchQueue({context, kind, submit, check, checkSource, beforeSubmit, platformStops, storage = localStorage,
-  area = globalThis.chrome?.storage?.local,
+  area = globalThis.chrome?.storage?.local, delayRange, maxItems,
   clock = systemClock, random = Math.random, sessionSignal, locks = globalThis.window?.navigator.locks}) {
   const {mode, accountId, bmId} = context;
-  if (!businessId(accountId) || !businessId(bmId) || !['live','fixture'].includes(mode)) {
+  if (!Object.hasOwn(QUEUE_POLICIES, kind)) throw new Error('批次类型无效');
+  const isV1Kind = V1_KINDS.has(kind);
+  const validBmId = isV1Kind ? businessId(bmId) : scopeId(bmId);
+  if (!businessId(accountId) || !validBmId || !['live','fixture'].includes(mode)) {
     throw new Error('请先核实当前操作身份及模式');
   }
-  if (!['share','assign'].includes(kind)) throw new Error('批次类型无效');
+  const policy = QUEUE_POLICIES[kind];
+  const [minDelayMs, maxDelayMs] = resolveDelayRange(delayRange, policy.delayRange);
+  const effectiveMaxItems = resolveMaxItems(maxItems, policy.maxItems);
+  const nextDelayMs = () => Math.round(minDelayMs + random() * (maxDelayMs - minDelayMs));
   const modePrefix = storagePrefix + mode + '.';
   const identityPrefix = modePrefix + accountId + '.' + bmId + '.';
   const prefix = identityPrefix + kind + '.';
@@ -130,8 +184,11 @@ export function openBatchQueue({context, kind, submit, check, checkSource, befor
       const key = storage.key(i);
       if (key?.startsWith(prefix)) {
         const batch = read(key);
+        const validRow = row => row && (isV1Kind
+          ? businessId(row.pixelId) && businessId(row.targetId)
+          : typeof row.itemKey === 'string' && row.itemKey.trim().length > 0);
         if (!batch || key !== prefix + batch.id || batch.kind !== kind || !Array.isArray(batch.items) ||
-            !batch.items.every(row => row && businessId(row.pixelId) && businessId(row.targetId))) {
+            !batch.items.every(validRow)) {
           throw new Error('批次记录无效');
         }
         // Older records stored the platform deadline only on the affected batch.
@@ -202,6 +259,7 @@ export function openBatchQueue({context, kind, submit, check, checkSource, befor
         candidate ??= {batch, item};
       } else {
         batch.status = 'finished';
+        batch.finishedAt ??= clock.now();
         save(batch);
       }
     }
@@ -216,7 +274,7 @@ export function openBatchQueue({context, kind, submit, check, checkSource, befor
     if (beforeSubmit) {
       preparing = batch;
       try {
-        gate = beforeSubmit(structuredClone(item), context);
+        gate = beforeSubmit(structuredClone(item), context, { batchId: batch.id });
         if (typeof gate?.then === 'function') gate = await gate;
       } catch { gate = undefined; }
       if (closed) return;
@@ -273,7 +331,7 @@ export function openBatchQueue({context, kind, submit, check, checkSource, befor
         return;
       }
     }
-    let result = await invoke(submit, item, gate?.submitContext);
+    let result = await invoke(submit, item, gate?.submitContext, { batchId: batch.id });
     if (closed) return;
     stopObserver?.sync();
     if (result.kind === 'receipt' && (result.receiptId || result.acknowledged === true)) {
@@ -291,11 +349,11 @@ export function openBatchQueue({context, kind, submit, check, checkSource, befor
       save(batch);
       result = batch.platformPaused || waitingForPlatform()
         ? {kind:'unknown',reason:'已收到回执，平台暂停后需回查'}
-        : await invoke(check, item);
+        : await invoke(check, item, undefined, { batchId: batch.id });
       if (closed) return;
     }
     applyResult(batch, item, result);
-    batch.nextAt = nextAt = clock.now() + Math.round(2000 + random() * 3000);
+    batch.nextAt = nextAt = clock.now() + nextDelayMs();
     save(batch);
     inFlight = undefined;
     schedule();
@@ -306,6 +364,7 @@ export function openBatchQueue({context, kind, submit, check, checkSource, befor
     const failureStatus = checked ? 'unknown' : 'failed';
     const reason = result.reason ?? '';
     item.reason = reason;
+    delete item.retryableChallenge;
     if (checked) item.checkedAt = clock.now();
     if (result.recheck === true) item.recheck = true;
     else delete item.recheck;
@@ -325,6 +384,12 @@ export function openBatchQueue({context, kind, submit, check, checkSource, befor
         break;
       case 'global-error':
         item.status = 'unknown';
+        if (result.retryableChallenge === true) {
+          item.retryableChallenge = true;
+        }
+        if (result.pauseCode === 'SECURITY_CHALLENGE') {
+          batch.pauseCode = 'SECURITY_CHALLENGE';
+        }
         pauseForPlatform(reason, result.retryAt, batch);
         break;
       case 'target-missing': {
@@ -378,9 +443,9 @@ export function openBatchQueue({context, kind, submit, check, checkSource, befor
     save(batch);
     schedule();
   }
-  async function invoke(operation, item, submitContext) {
+  async function invoke(operation, item, submitContext, meta) {
     try {
-      return await operation(structuredClone(item), context, submitContext) ?? {kind: 'unknown', reason: '回执缺失'};
+      return await operation(structuredClone(item), context, submitContext, meta) ?? {kind: 'unknown', reason: '回执缺失'};
     } catch {
       return {kind: 'unknown', reason: '连接中断，结果待核验'};
     }
@@ -402,7 +467,7 @@ export function openBatchQueue({context, kind, submit, check, checkSource, befor
       for (const item of items) {
         if (stopObserver?.sync() || initialStopCount !== stopCount || waitingForPlatform()) break;
         const skipped = item.status === 'skipped';
-        const result = await invoke(check, item);
+        const result = await invoke(check, item, undefined, { batchId: id });
         if (closed) return;
         applyResult(batch, item, result, true);
         if (skipped) {
@@ -424,7 +489,7 @@ export function openBatchQueue({context, kind, submit, check, checkSource, befor
     if (sent) {
       sent.status = 'unknown';
       sent.reason = '工作台中断，结果待核验';
-      batch.nextAt = clock.now() + Math.round(2000 + random() * 3000);
+      batch.nextAt = clock.now() + nextDelayMs();
     }
     nextAt = Math.max(nextAt, batch.nextAt || 0);
     if (sent || batch.status === 'running') {
@@ -458,7 +523,17 @@ export function openBatchQueue({context, kind, submit, check, checkSource, befor
     else release?.();
   }
 
-  function pendingReason(pixelId,targetId,exceptId) {
+  function pendingReasonByKey(itemKey, exceptId) {
+    for (const batch of batches.values()) {
+      if (batch.id === exceptId) continue;
+      const item = batch.items.find(row => row.itemKey === itemKey &&
+        ['queued', 'in-flight', 'unknown'].includes(row.status));
+      if (item) return item.status === 'unknown' ? '原批次结果待核验，请先回查' : '已在原批次排队或执行中';
+    }
+    return '';
+  }
+  function pendingReason(pixelId, targetId, exceptId) {
+    if (!isV1Kind) return pendingReasonByKey(pixelId, targetId);
     for (const batch of batches.values()) {
       if (batch.id===exceptId) continue;
       const item=batch.items.find(row=>row.pixelId===pixelId && row.targetId===targetId &&
@@ -469,13 +544,16 @@ export function openBatchQueue({context, kind, submit, check, checkSource, befor
   }
   function checkOverlap(items,exceptId) {
     for (const row of items) {
-      const reason=row.status==='queued' && pendingReason(row.pixelId,row.targetId,exceptId);
+      const reason = row.status === 'queued' && (isV1Kind
+        ? pendingReason(row.pixelId, row.targetId, exceptId)
+        : pendingReasonByKey(row.itemKey, exceptId));
       if (reason) throw new Error(reason+'，请重新核对');
     }
   }
   const queue = {
     ready: ready.promise,
     pendingReason,
+    pendingReasonByKey,
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -484,13 +562,14 @@ export function openBatchQueue({context, kind, submit, check, checkSource, befor
       if (closed) throw new Error('工作台已关闭');
       if (restoreError) throw new Error(restoreError);
       if (!owned) throw new Error('同一身份的批次由其他工作台占用');
-      const confirmed = confirmedItems(items, kind);
+      const confirmed = confirmedItems(items, kind, effectiveMaxItems);
       if (sourceRestriction && confirmed.some(row => row.status === 'queued')) throw new Error(sourceRestriction);
       if (waitingForPlatform() && confirmed.some(row => row.status === 'queued')) throw new Error(platformWait.reason);
       checkOverlap(confirmed);
       const id = crypto.randomUUID();
+      const nowStamp = clock.now();
       const batch = {id, kind, status: 'running', reason: '', nextAt: 0,
-        items: confirmed};
+        createdAt: nowStamp, items: confirmed};
       batches.set(id, batch);
       save(batch);
       schedule();
@@ -518,11 +597,72 @@ export function openBatchQueue({context, kind, submit, check, checkSource, befor
       if (!owned || closed || sourceRestriction || batch?.status !== 'paused' || stopObserver?.sync() || platformStops?.current() || waitingForPlatform()) return;
       batch.status = 'running';
       delete batch.platformPaused;
+      delete batch.pauseCode;
       batch.reason = '';
       batch.retryAt = 0;
       save(batch);
       if (batch.items.some(row => row.status === 'unknown')) return verify(id);
       schedule();
+    },
+    requeueChallengeItemAndResume(id, itemKey) {
+      const batch = batches.get(id);
+      if (!owned || closed || sourceRestriction || batch?.status !== 'paused' || stopObserver?.sync() || platformStops?.current() || waitingForPlatform()) return;
+      const targetKey = typeof itemKey === 'string' ? itemKey.trim() : '';
+      const target = targetKey
+        ? batch.items.find(row => row.itemKey === targetKey && row.status === 'unknown' && row.retryableChallenge === true)
+        : null;
+      if (!target) {
+        return queue.resume(id);
+      }
+      target.status = 'queued';
+      target.reason = '安全验证已通过，正在原样重试…';
+      delete target.retryableChallenge;
+      delete target.sentAt;
+      delete target.checkedAt;
+      batch.status = 'running';
+      delete batch.platformPaused;
+      delete batch.pauseCode;
+      batch.reason = '';
+      batch.retryAt = 0;
+      batch.nextAt = 0;
+      nextAt = Math.min(nextAt, clock.now());
+      save(batch);
+      if (batch.items.some(row => row.status === 'unknown')) return verify(id);
+      schedule();
+    },
+    markRetriggerSubmitted(id, itemKey, reason = '安全验证已解除，正在回查结果…') {
+      const batch = batches.get(id);
+      if (!owned || closed || !batch) return false;
+      const targetKey = typeof itemKey === 'string' ? itemKey.trim() : '';
+      const target = targetKey ? batch.items.find(row => row.itemKey === targetKey) : null;
+      if (!target) return false;
+      target.status = 'unknown';
+      target.sentAt ??= clock.now();
+      target.reason = reason;
+      delete target.retryableChallenge;
+      save(batch);
+      return true;
+    },
+    markRetriggerResolved(id, itemKey, reason = '回查确认目标项已生效') {
+      const batch = batches.get(id);
+      if (!owned || closed || !batch) return false;
+      const targetKey = typeof itemKey === 'string' ? itemKey.trim() : '';
+      const target = targetKey ? batch.items.find(row => row.itemKey === targetKey) : null;
+      if (!target) return false;
+      target.status = 'success';
+      target.checkedAt = clock.now();
+      target.reason = reason;
+      delete target.retryableChallenge;
+      if (!batch.items.some(row => row.status === 'queued' || row.status === 'unknown' || row.status === 'in-flight')) {
+        batch.status = 'finished';
+        batch.finishedAt ??= clock.now();
+        delete batch.platformPaused;
+        delete batch.pauseCode;
+        batch.reason = '';
+        batch.retryAt = 0;
+      }
+      save(batch);
+      return true;
     },
     abandon(id) {
       const batch = batches.get(id);
@@ -532,12 +672,100 @@ export function openBatchQueue({context, kind, submit, check, checkSource, befor
           row.status = 'abandoned';
           row.reason = '操作员已放弃未执行项';
           delete row.sentAt;
+          delete row.retryableChallenge;
         }
       }
       batch.status = 'finished';
+      batch.finishedAt ??= clock.now();
       batch.reason = '已放弃未执行项';
       save(batch);
       schedule();
+    },
+    async recheckItem(id, itemKey) {
+      const batch = batches.get(id);
+      if (!owned || closed || !batch) return { ok: false, reason: '当前批次不可回查' };
+      if (stopObserver?.sync() || platformStops?.current() || waitingForPlatform()) {
+        return { ok: false, reason: '当前处于暂停或平台等待状态，暂无法回查' };
+      }
+      if (typeof check !== 'function') return { ok: false, reason: '回查契约未配置' };
+      const targetKey = typeof itemKey === 'string' ? itemKey.trim() : '';
+      const item = batch.items.find(row => {
+        const k = typeof row?.itemKey === 'string' && row.itemKey.trim()
+          ? row.itemKey.trim()
+          : (row?.pixelId !== undefined && row?.targetId !== undefined ? `${row.pixelId}.${row.targetId}` : '');
+        return k === targetKey;
+      });
+      if (!item) return { ok: false, reason: '未找到对应记录' };
+      const wasFailed = item.status === 'failed';
+      const wasSkipped = item.status === 'skipped';
+      const result = await invoke(check, item, undefined, { batchId: id });
+      if (closed) return { ok: false, reason: '工作台已关闭' };
+      if (wasFailed && result.kind !== 'success' && !['global-error', 'source-restricted'].includes(result.kind)) {
+        item.status = 'failed';
+        item.checkedAt = clock.now();
+        item.reason = result.reason || item.reason || '回查确认尚未生效';
+      } else {
+        applyResult(batch, item, result, true);
+        if (wasSkipped) {
+          item.status = 'skipped';
+          if (result.kind !== 'success') item.recheck = true;
+          else delete item.recheck;
+        }
+      }
+      save(batch);
+      schedule();
+      return { ok: true, item: structuredClone(item) };
+    },
+    retryFailedItem(id, itemKey) {
+      const batch = batches.get(id);
+      if (!owned || closed || !batch) return { ok: false, reason: '当前批次不可重试' };
+      if (sourceRestriction || stopObserver?.sync() || platformStops?.current() || waitingForPlatform()) {
+        return { ok: false, reason: '当前处于暂停或平台等待状态，暂无法重试' };
+      }
+      const targetKey = typeof itemKey === 'string' ? itemKey.trim() : '';
+      const item = batch.items.find(row => {
+        const k = typeof row?.itemKey === 'string' && row.itemKey.trim()
+          ? row.itemKey.trim()
+          : (row?.pixelId !== undefined && row?.targetId !== undefined ? `${row.pixelId}.${row.targetId}` : '');
+        return k === targetKey && row.status === 'failed';
+      });
+      if (!item) return { ok: false, reason: '未找到可重试的失败记录' };
+      item.status = 'queued';
+      item.reason = '正在重试补发…';
+      delete item.sentAt;
+      delete item.checkedAt;
+      delete item.retryableChallenge;
+      batch.status = 'running';
+      delete batch.finishedAt;
+      delete batch.platformPaused;
+      delete batch.pauseCode;
+      batch.reason = '';
+      batch.retryAt = 0;
+      batch.nextAt = 0;
+      nextAt = Math.min(nextAt, clock.now());
+      save(batch);
+      schedule();
+      return { ok: true, batchId: id, itemKey: targetKey };
+    },
+    clearArchived(maxAgeMs = null) {
+      if (!owned || closed) return 0;
+      let removed = 0;
+      const nowMs = clock.now();
+      for (const [batchId, batch] of [...batches.entries()]) {
+        if (batch.status !== 'finished' && batch.status !== 'abandoned') continue;
+        if (Number.isFinite(maxAgeMs)) {
+          const stamp = batch.finishedAt ?? batch.createdAt;
+          if (!Number.isFinite(stamp) || nowMs - stamp < maxAgeMs) continue;
+        }
+        batches.delete(batchId);
+        storage.removeItem(prefix + batchId);
+        persistence?.remove?.(batchId);
+        removed += 1;
+      }
+      if (removed > 0) {
+        for (const notify of listeners) notify();
+      }
+      return removed;
     },
     correctTarget(id, targetId, reviewedItems) {
       const batch = batches.get(id);

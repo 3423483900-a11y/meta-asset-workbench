@@ -1,5 +1,13 @@
 {
   "version": 1,
+  "referenceNotes": {
+    "guide": "https://developers.facebook.com/docs/business-management-apis/business-asset-management/guides/business-pixel-sharing/",
+    "applicationPrerequisites": "像素分享指南列出 business_management、ads_management 或 ads_read、pages_read_engagement、pages_show_list，以及相应 Marketing API 应用访问等级。这是完整流程的应用前提，资产角色还须单独核验。",
+    "sharePixel": "由像素所有方有权操作该资产的系统用户授权。POST /{pixelId}/agencies 向目标 business 申请 permitted_tasks；申请的任务与接收方实际获得的任务分别取证。",
+    "acceptAgreement": "接收方 BM 管理员的用户授权，指南列 business_management 或 ads_management。POST /{agreementId} 的对象须是已核对的共享请求；只有协议身份和完整资产清单已从接收方核准，才具备业务确认条件。",
+    "assignPixel": "由接收方 BM 管理员授权，BM 须同时有权使用目标像素和广告账户。指南列 business_management、ads_management 或 ads_read。POST /{pixelId}/shared_accounts 的账户参数在 v24 SDK 中为 account_id，指南示例为 ad_account；部署版本需要单独核准。",
+    "versionReference": "https://developers.facebook.com/documentation/ads-commerce/marketing-api/marketing-api-changelog"
+  },
   "operations": {
     "sharePixel": {
       "documented": true,

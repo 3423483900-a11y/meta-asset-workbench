@@ -129,7 +129,7 @@ export async function withWorkbench(directory, test) {
       await triggerAction();
       const page = await waitFor('扩展工作台标签', async () => (await pages())[0]);
       const evaluate = await attach(page.targetId);
-      await waitFor('工作台加载', async () => evaluate("document.readyState === 'complete' && document.title === '像素资产工作台'"));
+      await waitFor('工作台加载', async () => evaluate("document.readyState === 'complete' && (document.title === 'Meta 资产工作台' || document.title === '像素资产工作台')"));
       return {
         id: page.targetId, evaluate,
         async close() {

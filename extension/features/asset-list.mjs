@@ -23,10 +23,25 @@ function assetRow(row, list, context) {
   const mapped = businessId && mapping && mapping.assetType === assetType &&
     mapping.accountId === context.accountId && mapping.bmId === context.bmId &&
     mapping.businessId === businessId && mapping.objectId === row.id;
-  return {
+  const projected = {
     assetType, businessId, name: typeof row?.name === 'string' ? row.name : '',
     detailObjectId: mapped ? textId(mapping.objectId) : null
   };
+  if (list === lists.pixels) {
+    const ownerBmId = textId(row?.ownerBmId);
+    const ownerBmName = typeof row?.ownerBmName === 'string' ? row.ownerBmName.trim() : '';
+    if (ownerBmId) projected.ownerBmId = ownerBmId;
+    if (ownerBmName) projected.ownerBmName = ownerBmName;
+    if (row?.pixelSourceEdge === 'owned' || row?.pixelSourceEdge === 'client') {
+      projected.pixelSourceEdge = row.pixelSourceEdge;
+    }
+    if (Array.isArray(row?.permittedTasks)) {
+      projected.permittedTasks = row.permittedTasks
+        .filter(task => typeof task === 'string' && task.trim())
+        .map(task => task.trim());
+    }
+  }
+  return projected;
 }
 
 // A missing field cannot establish whether this row belongs to the filtered scope.

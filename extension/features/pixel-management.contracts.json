@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "description": "V2 统一像素管理工作台入口（复用像素读写与分享/接收/分配测试契约）",
+  "fixture": {
+    "reads": {},
+    "writes": {}
+  }
+}

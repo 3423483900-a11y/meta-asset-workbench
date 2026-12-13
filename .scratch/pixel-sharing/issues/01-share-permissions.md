@@ -37,3 +37,12 @@ Meta 公开指南列出了 `agencies` 分享操作，以及与 V1 用途对应�
 1. 打开原测试环境，在相同账号和 BM 的进度明细中找到原批次。登记操作种类、组合、最后状态和最近核验时间；协议用协议 ID 核对，分配用 P1 × C1。
 2. 原项从未发送时可用「放弃未执行项」。原项已发且结果未知时先刷新回查，仅凭同一身份和组合的证据更新。明确失败的项保留错误类别和时间。
 3. 已确认属于一次性模拟测试的数据，在归档脱敏结果后可结束该临时配置，下一轮使用新的独立测试配置。真实测试资产仍受原批次防重约束。若旧结果无法核实，保留记录并换用确认独立的测试资产组合，整库清理或更换配置不能作为允许原组合重发的依据。
+
+
+### 2026-11-30 真机单次正例归档（`S3-LIVE-01-20261130`）
+
+- **通道与时间**：`browser-session` · `2026-11-30`（全部使用脱敏代号 `BM_A`、`BM_B`、`P1_TEST`、`OBJ1_TEST`，零凭证、零真实编号）
+- **写前核验**：经 `28742733598710547` + `27883096114632444` 完成 `P1_TEST ↔ OBJ1_TEST` 五项映射与一对一强互证，并经同源合作伙伴页 `data-sjs` Relay preload 三分区（`fullControlPartners`、`partialAccessPartners`、`pendingPartners`）完整空命中核验（对齐 ADR-0005 决策 C 修正：即使 `did_pass_policy === false`，三分区完整空命中仍允许入队提交）。
+- **单次写入与回执**：向 `POST https://business.facebook.com/api/graphql/` 发送外置 Mutation `BizKitSettingsAddPartnerToAssetMutation`（`doc_id = 27839253259098711`），变量键为 `{ businessID, assetID(OBJ1), surfaceParams, toBusinessID, taskIDs, shouldFetchPartnerName, qplJoinID }`；一次写入命中回执路径 `data.business_settings_add_partner_to_asset_connection.results` 核验通过。
+- **写后结果**：A 端工作台回查为「已处理 · 已完成 · 分享回执 · 直接共享」（0 告警）；B 端资产列表写后实测新增 `P1_TEST`（归属 `BM_A`）。
+- **历史防重与未测反例**：测试环境中既有的 `unknown` 组合防重记录完整保留、未清库绕过；原始后端错误码映射、`TARGET_BM_NOT_FOUND` 与真实后端拒绝分支等尚未实测到的反例保持待补证，对应 `error_mapping` 诚实保留 `null`。[写契约归档](../prototype-write-contracts.json)

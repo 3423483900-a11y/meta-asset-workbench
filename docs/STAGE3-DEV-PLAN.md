@@ -1,6 +1,6 @@
 # V1 阶段 3 开发与真机闭环执行文档
 
-**分支** `integration/pixel-v1`　　**日期** 2026-11-27　　**状态** S3-00 已完成，S3-01 待操作员开展零写入只读冒烟。V1 真实批量写入暂缓。
+**分支** `integration/pixel-v1`　　**日期** 2026-11-30　　**状态** S3-00 ~ S3-04 已全部完成，V1 已满足真实批量写入放行评审条件（V2 仍待放行后单独启动）。
 
 **前置基线**　阶段 1 与阶段 2 离线安全整改已通过审批，Node.js `293 / 293` 项单元测试与 Chrome 157 六组验收脚本全部通过（真实资产写入 `0` 次）。
 
@@ -11,6 +11,7 @@
 - [V1 阶段复盘与 V2 接入清单](V1-RETRO.md)
 - [领域文档与工程验收规则](agents/domain.md#工程验收规则)
 - [真实模式引入浏览器会话传输通道（ADR-0004）](adr/0004-browser-session-transport.md)
+- [Browser Session BizKit 数据集语义与只读/写入决策（ADR-0005）](adr/0005-browser-session-bizkit-dataset-semantics.md)
 - [业务术语表](../GLOSSARY.md)
 - [01 · 跨 BM 分享补证](../.scratch/pixel-sharing/issues/01-share-permissions.md) · [02 · 接受整份协议补证](../.scratch/pixel-sharing/issues/02-accept-agreement.md) · [03 · 分配广告账户补证](../.scratch/pixel-sharing/issues/03-account-assignment.md)
 
@@ -162,10 +163,10 @@
 
 满足以下全部条件后，方可进入 **V1 真实批量写入放行评审**：
 
-- [x] **`S3-00` 基线已锁定**　Stage 1+2 离线整改已提交至 `integration/pixel-v1`，提交号与复验结果见 S3-00。
-- [ ] **`S3-01` 边界已定性**：`Authorization: Bearer` + `credentials: 'omit'`、`sameOriginPageUrl`、`['xmlhttprequest']` DNR 规则及 `1891046008583650` 读取失败原因均已有真机只读定性结论，必要变通改动已按安全底线完成并测试。
-- [ ] **`S3-02` 三票正例齐备**：`01–03` 均已完成单次真实业务正例的写前状态、单次回执、写后回查与核验时间归档，且历史 `unknown` 组合防重记录完整保留。
-- [ ] **`S3-03` 单端只读能力已核实**　A 端待接受协议与 B 端逐像素权限各有本端可复核的实测证据，三项协议读取契约均已核准。若需改用跨端摘要，先取得独立规格变更审批，再按获批的验收条件复核。
-- [ ] **`S3-04` 回归全绿**：全部单元测试与 6 组 Chrome 157 验收通过且零安全/脱敏回归。
+- [x] **`S3-00` 基线已锁定**：Stage 1+2 离线整改已提交至 `integration/pixel-v1`（基线 Commit：`ff2595abdbc572b3b2bf546eabc105212840ca4a`），`293 / 293` 单元测试与 6 组 Chrome 157 QA 全部通过。
+- [x] **`S3-01` 边界已定性**：已通过真机 HAR 与只读冒烟完成边界定性（`callAdsGraph` 采用表单体传参 + `credentials: 'include'` 替代 Bearer 头；`sameOriginPageUrl` 与 `detectAuthPageIssue` 兼容同源/合法跨子域并拦截登录/安全验证跳转；`['xmlhttprequest']` DNR 与历史失败原因已核清，详见 [ADR-0005](adr/0005-browser-session-bizkit-dataset-semantics.md)）。
+- [x] **`S3-02` 三票正例齐备**：`01–03` 均已在 Browser Session 通道完成单次真机正例闭环，脱敏写前/回执/写后证据归档为 `S3-LIVE-01-20261130`、`S3-LIVE-02-20261130` 与 `S3-LIVE-03-20261130`，未实测错误码映射诚实保留 `null`，历史 `unknown` 组合防重记录完整保留（详见 [prototype-write-contracts.json](../.scratch/pixel-sharing/prototype-write-contracts.json) 及三张补证票）。
+- [x] **`S3-03` 单端只读与写入契约已核实**：按 [ADR-0005](adr/0005-browser-session-bizkit-dataset-semantics.md) 决策 A–D，A 端 `readShareEvidence` 接入 `28742733598710547` + `27883096114632444` 与同源合作伙伴页 `data-sjs` 三分区只读解析（`did_pass_policy === false` 在完整空命中时仅标 `uiPolicyBlocked: true`，不阻断入队），`sharePixel` 外置为 `BizKitSettingsAddPartnerToAssetMutation`（`27839253259098711`）；B 端 `listPendingAgreements` / `listAgreementAssets` / `readAgreementStatus` 与 `readReceiverPermissions` 等效权限核验接入 `28742733598710547` + `28652392467728708` + `27883096114632444`，`acceptAgreement` 保持 `NATIVE_ACCEPT_REQUIRED` 原生引导零写入；`readAssignmentRelation` 直连 `/{pixelId}/shared_accounts`。
+- [x] **`S3-04` 回归全绿与审查收口**：全量单元测试、`tests/release-evidence.test.mjs` 脱敏归档校验测试、基于基线 `ff2595ab` 的双轴 `/code-review` 与 6 组 Chrome 157 QA 验收全部通过，外部请求与脚本错误均为 `0`。
 
-**V2 边界冻结声明**：在 V1 真实批量写入正式放行前，**公共主页管理员授权**与 **BM 成员邀请**继续保持冻结，不在本阶段顺带开发；V1 放行后再依据 [V1 阶段复盘与 V2 接入清单](V1-RETRO.md#v2-接入清单) 单独启动规格与授权依据评审。
+**V2 边界冻结声明**：V1 已满足真实批量写入放行评审条件；在正式批准放行前，**公共主页管理员授权**与 **BM 成员邀请**继续保持冻结，不在本阶段顺带开发；V1 放行后再依据 [V1 阶段复盘与 V2 接入清单](V1-RETRO.md#v2-接入清单) 单独启动规格与授权依据评审。

@@ -3,10 +3,10 @@ import { logLiveWarning } from './session-diagnostics.mjs';
 
 const WEB_ENDPOINT = 'https://www.facebook.com/ajax/bootloader-endpoint/?modules=AdsCanvasComposerDialog.react&__a=1';
 const EAAB_ENDPOINT = 'https://adsmanager.facebook.com/adsmanager/manage/campaigns?act=';
-const BIZ_SETTINGS_URL = 'https://business.facebook.com/settings/';
+const BIZ_SETTINGS_URL = 'https://business.facebook.com/latest/settings/';
 const EAAG_ENDPOINT = bmId =>
   bmId
-    ? `https://business.facebook.com/settings/?business_id=${encodeURIComponent(bmId)}&global_scope_id=${encodeURIComponent(bmId)}`
+    ? `${BIZ_SETTINGS_URL}?business_id=${encodeURIComponent(bmId)}&global_scope_id=${encodeURIComponent(bmId)}`
     : BIZ_SETTINGS_URL;
 const COOKIE_URL = 'https://www.facebook.com';
 const numericId = value => typeof value === 'string' && /^\d+$/.test(value);
@@ -19,28 +19,55 @@ export function computeJazoest(fbDtsg) {
   return '2' + String(sum);
 }
 
-/** Extract fb_dtsg, lsd, and jazoest from bootloader or Meta web HTML responses. */
+function cleanRuntimeToken(value) {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  return trimmed && trimmed !== 'undefined' ? trimmed : '';
+}
+
+/** Extract fb_dtsg, lsd, computed jazoest, and BizKit runtime parameters from Meta web HTML responses. */
 export function extractDtsgTokens(text) {
   if (typeof text !== 'string' || !text) {
     return { fbDtsg: '', lsd: '', jazoest: '' };
   }
-  const fbDtsg =
+  const fbDtsg = cleanRuntimeToken(
     /"DTSGInitialData",\[\],\{"token":"([^"]+)"/.exec(text)?.[1] ??
     /"DTSGInitData",\[\],\{"token":"([^"]+)"/.exec(text)?.[1] ??
     /"dtsg":\{"token":"([^"]+)"/.exec(text)?.[1] ??
     /"fb_dtsg","value":"([^"]+)"/.exec(text)?.[1] ??
     /name=["']fb_dtsg["'][^>]*value=["']([^"']+)["']/i.exec(text)?.[1] ??
-    '';
-  const lsd =
+    ''
+  );
+  const lsd = cleanRuntimeToken(
     /"LSD",\[\],\{"token":"([^"]+)"/.exec(text)?.[1] ??
     /"lsd","value":"([^"]+)"/.exec(text)?.[1] ??
     /name=["']lsd["'][^>]*value=["']([^"']+)["']/i.exec(text)?.[1] ??
-    '';
-  const jazoest =
-    /"jazoest":"(\d+)"/.exec(text)?.[1] ??
-    /\bjazoest=(\d+)/.exec(text)?.[1] ??
-    computeJazoest(fbDtsg);
-  return { fbDtsg, lsd, jazoest };
+    ''
+  );
+  const hs = cleanRuntimeToken(
+    /"__hs"\s*:\s*"([^"]+)"/.exec(text)?.[1] ??
+    /"haste_session"\s*:\s*"([^"]+)"/.exec(text)?.[1] ??
+    ''
+  );
+  const rev = cleanRuntimeToken(
+    /"__rev"\s*:\s*"?(\d+)"?/.exec(text)?.[1] ??
+    /"client_revision"\s*:\s*"?(\d+)"?/.exec(text)?.[1] ??
+    /"server_revision"\s*:\s*"?(\d+)"?/.exec(text)?.[1] ??
+    ''
+  );
+  const spinR = cleanRuntimeToken(/"__spin_r"\s*:\s*"?(\d+)"?/.exec(text)?.[1] ?? '');
+  const spinB = cleanRuntimeToken(/"__spin_b"\s*:\s*"([^"]+)"/.exec(text)?.[1] ?? '');
+  const spinT = cleanRuntimeToken(/"__spin_t"\s*:\s*"?(\d+)"?/.exec(text)?.[1] ?? '');
+  return {
+    fbDtsg,
+    lsd,
+    jazoest: computeJazoest(fbDtsg),
+    ...(hs ? { hs } : {}),
+    ...(rev ? { rev } : {}),
+    ...(spinR ? { spinR } : {}),
+    ...(spinB ? { spinB } : {}),
+    ...(spinT ? { spinT } : {})
+  };
 }
 
 /** Extract EAAI, fb_dtsg, lsd, and jazoest from Facebook bootloader response text. */
@@ -113,8 +140,8 @@ export function detectAuthPageIssue(response, text, now = Date.now) {
   const isForLoopJson = trimmed.startsWith('for (;;);') || trimmed.startsWith('for(;;);');
 
   if (
-    /^\/(?:checkpoint|two_step_verification)(?:\/|$)/i.test(pathname) ||
-    (!isForLoopJson && /<form\b[^>]*(?:action|id)\s*=\s*["'][^"']*(?:checkpoint|two_step_verification)/i.test(body))
+    /^\/(?:checkpoint|two_step_verification|security\/twofactor\/reauth)(?:\/|$)/i.test(pathname) ||
+    (!isForLoopJson && /<form\b[^>]*(?:action|id)\s*=\s*["'][^"']*(?:checkpoint|two_step_verification|security\/twofactor\/reauth)/i.test(body))
   ) {
     return failure('SECURITY_CHALLENGE', '当前身份需要完成平台安全验证');
   }
@@ -147,19 +174,36 @@ export function createSessionProvider({
   cookiesApi = globalThis.chrome?.cookies,
   fetchImpl = globalThis.fetch,
   ttlMs = 10 * 60 * 1000,
-  now = Date.now
+  now = Date.now,
+  onSessionChange = null
 } = {}) {
   const cache = new Map();
   const inflight = new Map();
   let previousAccount;
   let sessionRevision = 0;
-  function changeSession() {
+  function notifySessionChange(previousAccountId, nextAccountId) {
+    if (typeof onSessionChange !== 'function') return;
+    try {
+      onSessionChange({
+        previousAccountId: previousAccountId ?? null,
+        nextAccountId: nextAccountId ?? null,
+        revision: sessionRevision
+      });
+    } catch {
+      // Keep session provider resilient against listener errors.
+    }
+  }
+  function changeSession(nextAccountId) {
+    const previousAccountId = previousAccount ?? null;
     sessionRevision++;
     cache.clear();
     inflight.clear();
+    notifySessionChange(previousAccountId, nextAccountId);
   }
   cookiesApi?.onChanged?.addListener(({cookie}) => {
-    if (cookie?.name === 'c_user' && /(^|\.)facebook\.com$/i.test(cookie.domain)) changeSession();
+    if (cookie?.name === 'c_user' && /(^|\.)facebook\.com$/i.test(cookie.domain)) {
+      changeSession(numericId(cookie?.value) ? cookie.value : null);
+    }
   });
 
   async function getCurrentUserId() {
@@ -171,19 +215,37 @@ export function createSessionProvider({
     } catch {
       // Unreadable identity is handled as a lost session.
     }
-    if (previousAccount !== undefined && accountId !== previousAccount) changeSession();
+    if (previousAccount !== undefined && accountId !== previousAccount) changeSession(accountId);
     previousAccount = accountId;
     return accountId;
+  }
+
+  async function getActiveProfileId() {
+    if (typeof cookiesApi?.get !== 'function') return null;
+    try {
+      const [userCookie, profileCookie] = await Promise.all([
+        cookiesApi.get({ url: COOKIE_URL, name: 'c_user' }),
+        cookiesApi.get({ url: COOKIE_URL, name: 'i_user' })
+      ]);
+      const accountId = numericId(userCookie?.value) ? userCookie.value : null;
+      const profileId = numericId(profileCookie?.value) ? profileCookie.value : null;
+      if (!accountId || !profileId || profileId === accountId) return null;
+      return profileId;
+    } catch {
+      return null;
+    }
   }
 
   function invalidate(userId, bmId) {
     if (!userId) {
       cache.clear();
+      notifySessionChange(previousAccount, null);
       return;
     }
     if (bmId) {
       cache.delete(`eaag:${userId}:${bmId}`);
       cache.delete(`biz:${userId}:${bmId}`);
+      cache.delete(`dtsg:${userId}:${bmId}`);
       return;
     }
     for (const key of cache.keys()) {
@@ -191,23 +253,47 @@ export function createSessionProvider({
         key === `web:${userId}` ||
         key === `eaab:${userId}` ||
         key === `dtsg:${userId}` ||
+        key.startsWith(`dtsg:${userId}:`) ||
         key.startsWith(`eaag:${userId}:`) ||
         key.startsWith(`biz:${userId}:`)
       ) {
         cache.delete(key);
       }
     }
+    notifySessionChange(userId, previousAccount === userId ? null : previousAccount);
   }
 
-  function rememberDtsg(userId, dtsg) {
-    if (!dtsg?.fbDtsg) return;
-    const prev = cache.get(`dtsg:${userId}`)?.value ?? {};
-    cache.set(`dtsg:${userId}`, {
-      value: {
-        fbDtsg: dtsg.fbDtsg,
-        lsd: dtsg.lsd || prev.lsd || '',
-        jazoest: dtsg.jazoest || prev.jazoest || computeJazoest(dtsg.fbDtsg)
-      },
+  function mergeDtsgEntry(prev = {}, next = {}) {
+    const pick = (a, b) => cleanRuntimeToken(b) || cleanRuntimeToken(a);
+    const fbDtsg = pick(prev.fbDtsg, next.fbDtsg);
+    const lsd = pick(prev.lsd, next.lsd);
+    const hs = pick(prev.hs, next.hs);
+    const rev = pick(prev.rev, next.rev);
+    const spinR = pick(prev.spinR, next.spinR);
+    const spinB = pick(prev.spinB, next.spinB);
+    const spinT = pick(prev.spinT, next.spinT);
+    return {
+      fbDtsg,
+      lsd,
+      jazoest: computeJazoest(fbDtsg),
+      ...(hs ? { hs } : {}),
+      ...(rev ? { rev } : {}),
+      ...(spinR ? { spinR } : {}),
+      ...(spinB ? { spinB } : {}),
+      ...(spinT ? { spinT } : {})
+    };
+  }
+
+  function rememberDtsg(userId, dtsg, bmId) {
+    if (!dtsg) return;
+    const cacheKey = numericId(bmId) ? `dtsg:${userId}:${bmId}` : `dtsg:${userId}`;
+    const prev = cache.get(cacheKey)?.value ?? {};
+    const merged = mergeDtsgEntry(prev, dtsg);
+    if (!merged.fbDtsg && !merged.lsd && !merged.hs && !merged.rev && !merged.spinR && !merged.spinB && !merged.spinT) {
+      return;
+    }
+    cache.set(cacheKey, {
+      value: merged,
       fetchedAt: now()
     });
   }
@@ -349,11 +435,11 @@ export function createSessionProvider({
       }
       const eaag = extractEaagToken(page.text);
       const dtsg = extractDtsgTokens(page.text);
-      rememberDtsg(userId, dtsg);
+      rememberDtsg(userId, dtsg, bmId);
       if (eaag) {
         cache.set(`eaag:${userId}:${scopeKey}`, { value: eaag, fetchedAt: now() });
       }
-      if (eaag || dtsg.fbDtsg) {
+      if (eaag || dtsg.fbDtsg || dtsg.lsd) {
         return { ok: true, data: { accountId: userId, eaag, ...dtsg } };
       }
       return diagnoseMissingToken(
@@ -378,7 +464,7 @@ export function createSessionProvider({
         logLiveWarning('getEaagToken', { stage: 'http-error', status: page.response?.status });
         return page.issue;
       }
-      rememberDtsg(userId, extractDtsgTokens(page.text));
+      rememberDtsg(userId, extractDtsgTokens(page.text), bmId);
       const token = extractEaagToken(page.text);
       if (token) return { ok: true, data: token };
       return diagnoseMissingToken(
@@ -400,37 +486,49 @@ export function createSessionProvider({
     return result;
   }
 
-  async function getDtsgTokens(userId, { signal, forceRefresh = false }) {
-    const cached = () => {
-      const hit = cache.get(`dtsg:${userId}`);
-      if (hit && now() - hit.fetchedAt < ttlMs && hit.value?.fbDtsg) {
-        return { ok: true, data: { accountId: userId, ...hit.value } };
-      }
-      return null;
+  async function getDtsgTokens(userId, { bmId, signal, forceRefresh = false } = {}) {
+    if (bmId !== undefined && bmId !== '' && !numericId(bmId)) {
+      return failure('INVALID_INPUT', '业务编号无效');
+    }
+    const readFresh = key => {
+      const hit = cache.get(key);
+      return hit && now() - hit.fetchedAt < ttlMs ? hit.value : null;
     };
+    const readCached = () => {
+      const accountHit = readFresh(`dtsg:${userId}`);
+      const bmHit = numericId(bmId) ? readFresh(`dtsg:${userId}:${bmId}`) : null;
+      if (!accountHit && !bmHit) return null;
+      return mergeDtsgEntry(accountHit ?? {}, bmHit ?? {});
+    };
+    const isComplete = entry => Boolean(entry?.fbDtsg && entry?.lsd);
     if (!forceRefresh) {
-      const hit = cached();
-      if (hit) return hit;
+      const hit = readCached();
+      if (isComplete(hit)) {
+        return { ok: true, data: { accountId: userId, ...hit } };
+      }
     }
     let lastError = null;
     const webRes = await getWebSession({ signal, forceRefresh });
     if (!webRes.ok && webRes.code !== 'AUTH_MISSING') return webRes;
-    const afterWeb = cached();
-    if (afterWeb) return afterWeb;
+    const afterWeb = readCached();
+    if (isComplete(afterWeb)) return { ok: true, data: { accountId: userId, ...afterWeb } };
     if (!webRes.ok) lastError = webRes;
 
-    const bizRes = await getBusinessSettingsSession({ signal, forceRefresh });
+    const bizRes = await getBusinessSettingsSession({ bmId, signal, forceRefresh });
     if (!bizRes.ok && bizRes.code !== 'AUTH_MISSING') return bizRes;
-    const afterBiz = cached();
-    if (afterBiz) return afterBiz;
+    const afterBiz = readCached();
+    if (isComplete(afterBiz)) return { ok: true, data: { accountId: userId, ...afterBiz } };
     if (!bizRes.ok) lastError = bizRes;
 
     const eaabRes = await getEaabToken({ signal, forceRefresh });
     if (!eaabRes.ok && eaabRes.code !== 'AUTH_MISSING') return eaabRes;
-    const afterEaab = cached();
-    if (afterEaab) return afterEaab;
+    const afterEaab = readCached();
+    if (isComplete(afterEaab)) return { ok: true, data: { accountId: userId, ...afterEaab } };
     if (!eaabRes.ok) lastError = eaabRes;
 
+    if (afterEaab?.fbDtsg) {
+      return { ok: true, data: { accountId: userId, ...afterEaab } };
+    }
     return lastError ?? failure('AUTH_EXPIRED', '缺少 fb_dtsg 会话校验参数，请刷新 Facebook 登录态');
   }
 
@@ -489,6 +587,7 @@ export function createSessionProvider({
 
   return {
     getCurrentUserId,
+    getActiveProfileId,
     getSessionRevision: () => sessionRevision,
     getWebSession,
     getEaabToken,

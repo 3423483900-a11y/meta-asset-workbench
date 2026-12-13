@@ -18,6 +18,7 @@
     "https://graph.facebook.com/*",
     "https://www.facebook.com/*",
     "https://business.facebook.com/*",
+    "https://b-graph.facebook.com/*",
     "https://adsmanager.facebook.com/*",
     "https://adsmanager-graph.facebook.com/*"
   ]

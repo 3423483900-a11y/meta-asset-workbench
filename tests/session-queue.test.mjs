@@ -118,15 +118,28 @@ test('没有等待期限的安全验证暂停同范围批次，重开并核实�
   assert.deepEqual(reopened.sent,['32']);
 });
 
-test('其他账号、BM 或模式报告登录失效时，当前身份的分配照常调度',async t => {
+test('其他账号或模式报告登录失效、以及不同 BM 触发限流时，当前身份的分配照常调度；同账号不同 BM 的 AUTH_EXPIRED 联动暂停',async t => {
   const p = profile(t), owner = await p.open();
   const {batch} = await begin(owner);
-  for (const [identity,mode] of [[{...receiver,accountId:'11'},'fixture'],[{...receiver,bmId:'21'},'fixture'],[receiver,'live']]) {
+  for (const [identity,mode,code,retryAt] of [
+    [{...receiver,accountId:'11'},'fixture','AUTH_EXPIRED',null],
+    [{...receiver,bmId:'21'},'fixture','RATE_LIMITED',5000],
+    [receiver,'live','AUTH_EXPIRED',null]
+  ]) {
     const other = await p.open(identity,mode);
-    await other.report('AUTH_EXPIRED',null);
+    await other.report(code,retryAt);
     p.deliver();
     assert.equal(batch().status,'running');
   }
   await p.tick(2500);
   assert.deepEqual(owner.sent,['31','32']);
+});
+
+test('同账号+同模式下，另一 BM 报告 AUTH_EXPIRED 触发账号级联动暂停',async t => {
+  const p2 = profile(t), owner2 = await p2.open();
+  const {batch: batch2} = await begin(owner2);
+  const sameAccountOtherBm = await p2.open({...receiver,bmId:'21'},'fixture');
+  await sameAccountOtherBm.report('AUTH_EXPIRED',null);
+  p2.deliver();
+  assert.equal(batch2().status,'paused');
 });

@@ -1,96 +1,14 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" class="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light">
-  <title>像素资产工作台</title>
-  <link rel="stylesheet" href="shell.css">
-  <link rel="stylesheet" href="ui/flows.css">
-  <script type="module" src="workbench.mjs"></script>
+  <meta name="color-scheme" content="dark">
+  <title>Meta 资产工作台</title>
+  <link rel="stylesheet" href="ui-dist/workbench.css">
+  <script type="module" src="ui-dist/workbench.js"></script>
 </head>
-<body class="wb-shell">
-  <a class="wb-skip" href="#workspace">跳到主内容</a>
-  <aside class="wb-sidebar" aria-label="工作台导航">
-    <div class="wb-brand">
-      <span class="wb-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-      <span>像素资产工作台</span>
-    </div>
-    <nav class="wb-nav" aria-label="工作区">
-      <p class="wb-nav-label">工作区</p>
-      <button type="button" id="home" aria-current="page">工作台概览</button>
-      <div id="feature-nav"></div>
-    </nav>
-    <div class="wb-sidebar-foot">
-      <span class="wb-local-dot" aria-hidden="true"></span>
-      <span>本地工作台</span>
-      <span class="wb-version">V1.0</span>
-    </div>
-  </aside>
-
-  <main id="workspace" class="wb-workspace" tabindex="-1">
-    <header class="wb-toolbar">
-      <div class="wb-breadcrumb"><span class="wb-window-icon" aria-hidden="true"></span>资产管理<span aria-hidden="true">/</span>工作台</div>
-      <span class="wb-mode-badge" id="mode-badge">正在读取环境</span>
-    </header>
-    <div class="wb-page">
-      <h1 id="feature-title">工作台概览</h1>
-      <section id="overview" aria-label="工作台概览">
-        <article class="wb-identity-card">
-          <div class="wb-identity-header">
-            <h2>当前操作身份</h2>
-            <div id="verification-status" class="wb-verification" data-state="pending" role="status">待核验</div>
-          </div>
-          <div class="wb-identities">
-            <div class="wb-identity">
-              <div class="wb-glyph wb-person" aria-hidden="true"></div>
-              <div class="wb-identity-copy">
-                <span class="wb-caption">当前 FB 账号</span>
-                <strong id="account-name">待核验</strong>
-                <span class="wb-id"><span>ID</span> <span id="account-id">—</span></span>
-              </div>
-            </div>
-            <div class="wb-identity">
-              <div class="wb-glyph wb-business" aria-hidden="true"></div>
-              <div class="wb-identity-copy">
-                <span class="wb-caption">当前 BM <span id="session-role" class="wb-role"></span></span>
-                <strong id="bm-name">待核验</strong>
-                <span class="wb-id"><span>ID</span> <span id="bm-id">—</span></span>
-              </div>
-            </div>
-          </div>
-          <div class="wb-identity-footer">
-            <p id="verification-message" aria-live="polite">正在读取操作身份…</p>
-            <button type="button" id="verify" class="wb-verify"><span class="wb-sync" aria-hidden="true">↻</span>重新核验</button>
-          </div>
-        </article>
-        <section class="wb-settings" aria-labelledby="wb-settings-heading">
-          <h2 id="wb-settings-heading">环境设置</h2>
-          <div class="wb-controls">
-            <label class="wb-field" for="mode"><span>数据来源</span>
-              <select id="mode"><option value="fixture">测试模式</option><option value="live">真实模式</option></select>
-            </label>
-            <div id="fixture-controls" class="wb-fixture-controls">
-              <label class="wb-field" for="identity"><span>测试身份</span>
-                <select id="identity"><option value="A">A 端 · 分享方 BM</option><option value="B">B 端 · 接收方 BM</option></select>
-              </label>
-              <label class="wb-field" for="scenario"><span>身份核验场景</span>
-                <select id="scenario"><option value="verified">授权有效</option><option value="history">B 端历史共享 · 无待接收协议</option><option value="missing">缺少授权</option><option value="expired">授权已失效</option><option value="unknown-bm">当前 BM 无法核实</option></select>
-              </label>
-            </div>
-            <div id="live-controls" class="wb-live-controls" hidden>
-              <label class="wb-field" for="live-role"><span>当前操作角色</span>
-                <select id="live-role"><option value="A">A 端 · 分享方 BM</option><option value="B">B 端 · 接收方 BM</option></select>
-              </label>
-              <label class="wb-field" for="live-bm"><span>当前操作 BM</span>
-                <select id="live-bm"></select>
-              </label>
-            </div>
-          </div>
-        </section>
-      </section>
-      <div id="feature-root"></div>
-    </div>
-  </main>
+<body id="workbench-shell" class="dark bg-background text-foreground antialiased-none">
+  <div id="root"></div>
 </body>
 </html>

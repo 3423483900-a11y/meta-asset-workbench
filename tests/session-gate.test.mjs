@@ -57,15 +57,18 @@ test('旧真实身份暂停在业务入口脱敏，保留原先的等待截止�
 });
 
 for (const code of ['AUTH_EXPIRED','LOGIN_REQUIRED','SECURITY_CHALLENGE','RATE_LIMITED']) {
-  test(code + ' 后，另一入口停止读取和提交，重新核实身份后可继续', async () => {
+  test(code + ' 后，写提交停止；除 SECURITY_CHALLENGE 豁免只读外其余均阻断读取，重新核实身份后可继续', async () => {
     const h = setup(), session = h.open();
     await session.verify({mode:'fixture'});
     const stop = {ok:false, code, message:'平台要求暂停'};
     h.next(stop);
     assert.deepEqual(await session.adapter.execute(accept, {}, session.context), stop);
     assert.deepEqual(session.adapter.availability(assign), stop);
-    for (const operation of ['readReceiverPermissions',assign]) {
-      assert.deepEqual(await session.adapter.execute(operation, {}, session.context), stop);
+    assert.deepEqual(await session.adapter.execute(assign, {}, session.context), stop);
+    if (code === 'SECURITY_CHALLENGE') {
+      assert.equal(session.adapter.availability('readReceiverPermissions').ok, true);
+    } else {
+      assert.deepEqual(await session.adapter.execute('readReceiverPermissions', {}, session.context), stop);
     }
     assert.deepEqual(h.sent, [accept]);
     await session.verify({mode:'fixture'});

@@ -34,43 +34,67 @@
   },
   "unverified_write_contract": [
     {
+      "ticket": "01",
       "operation": "像素分享",
-      "endpoint": null,
-      "method": null,
-      "fb_api_req_friendly_name": null,
-      "doc_id": null,
-      "variables": null,
-      "success_response_path": null,
-      "postcondition_response_path": null,
+      "channel": "browser-session",
+      "verified_at": "2026-11-30",
+      "endpoint": "https://business.facebook.com/api/graphql/",
+      "method": "POST",
+      "fb_api_req_friendly_name": "BizKitSettingsAddPartnerToAssetMutation",
+      "doc_id": "27839253259098711",
+      "variables": [
+        "businessID",
+        "assetID",
+        "surfaceParams",
+        "toBusinessID",
+        "taskIDs",
+        "shouldFetchPartnerName",
+        "qplJoinID"
+      ],
+      "precondition_evidence": "写前经 28742733598710547 与 27883096114632444 完成 P1 ↔ OBJ1（variables.assetID 取 OBJ1）强互证，并经同源合作伙伴页 data-sjs 三分区（fullControlPartners / partialAccessPartners / pendingPartners）完整空命中核验",
+      "success_response_path": "$.data.business_settings_add_partner_to_asset_connection.results[*].result_type === 'SUCCESS'",
+      "postcondition_response_path": "A 端工作台回查为「已处理 · 已完成 · 分享回执 · 直接共享」（0 告警）；B 端资产列表写后新增 P1_TEST（归属 BM_A）",
       "error_mapping": null,
-      "observed_version": null,
-      "positive_evidence_id": null
+      "observed_version": "BizKit web GraphQL (2026-11-30)",
+      "positive_evidence_id": "S3-LIVE-01-20261130"
     },
     {
+      "ticket": "02",
       "operation": "接受共享协议",
+      "channel": "browser-session",
+      "verified_at": "2026-11-30",
+      "write_mode": "native-guidance",
       "endpoint": null,
       "method": null,
       "fb_api_req_friendly_name": null,
       "doc_id": null,
       "variables": null,
+      "precondition_evidence": "按 ADR-0005 决策 A/B：B 端只读 28742733598710547 + 28652392467728708 + 27883096114632444 真机识别单资产待接受（agreementId = P1）；插件内接受写操作按 NATIVE_ACCEPT_REQUIRED 阻断并引导至 Meta 原生 BM 页 /legal/technology_terms 完成人工接受",
       "success_response_path": null,
-      "postcondition_response_path": null,
+      "postcondition_response_path": "原生接受后刷新工作台，B 端像素列表自动出现该像素并通过 readReceiverPermissions 等效权限核验（ADR-0005 决策 B）",
       "error_mapping": null,
-      "observed_version": null,
-      "positive_evidence_id": null
+      "observed_version": "BizKit web read-only + native /legal/technology_terms (2026-11-30)",
+      "positive_evidence_id": "S3-LIVE-02-20261130"
     },
     {
+      "ticket": "03",
       "operation": "广告账户分配",
-      "endpoint": null,
-      "method": null,
+      "channel": "browser-session",
+      "verified_at": "2026-11-30",
+      "endpoint": "https://adsmanager-graph.facebook.com/v16.0/{pixelId}/shared_accounts",
+      "method": "POST",
       "fb_api_req_friendly_name": null,
       "doc_id": null,
-      "variables": null,
-      "success_response_path": null,
-      "postcondition_response_path": null,
+      "variables": [
+        "business",
+        "account_id"
+      ],
+      "precondition_evidence": "写前通过 readReceiverPermissions（ADR-0005 决策 B 等效权限）、readAssignmentAccount 与直连 GET /{pixelId}/shared_accounts 核验 P1_TEST × C1_TEST 尚未关联；POST 请求使用表单体并配合 credentials: 'include'（EAAB）",
+      "success_response_path": "$.success === true",
+      "postcondition_response_path": "写后直连 GET /{pixelId}/shared_accounts（business={targetBmId}）回查命中 C1_TEST，工作台翻绿「已处理 · 已关联」",
       "error_mapping": null,
-      "observed_version": null,
-      "positive_evidence_id": null
+      "observed_version": "adsmanager-graph v16.0 (2026-11-30)",
+      "positive_evidence_id": "S3-LIVE-03-20261130"
     }
   ]
 }

@@ -1,4 +1,15 @@
-import {el} from './controls.js';
+function el(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v == null || v === false) continue;
+    if (k === 'class') node.className = v;
+    else if (k.startsWith('on') && typeof v === 'function') node.addEventListener(k.slice(2), v);
+    else if (k === 'checked' || k === 'disabled' || k === 'value') node[k] = v;
+    else node.setAttribute(k, v === true ? '' : String(v));
+  }
+  node.append(...children.flat(Infinity).filter(c => c != null && c !== false));
+  return node;
+}
 
 const batchLabels = {running:'执行中',paused:'已暂停','target-missing':'已停止发送',
   'source-restricted':'来源 BM 分享受限',finished:'执行结束',abandoned:'已放弃未执行项'};
