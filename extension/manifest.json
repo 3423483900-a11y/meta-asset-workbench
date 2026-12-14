@@ -1,0 +1,30 @@
+{
+  "manifest_version": 3,
+  "minimum_chrome_version": "116",
+  "name": "Meta 资产工作台",
+  "version": "2.1.0",
+  "icons": {
+    "16": "icons/16.png",
+    "32": "icons/32.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
+  "description": "在当前 Chrome 环境管理 BM 运维与授权、公共主页批量授权与名册管理，以及跨 BM 的像素分享、协议接收与广告账户分配。",
+  "incognito": "split",
+  "background": {
+    "service_worker": "background.mjs",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "打开 Meta 资产工作台（BM / 主页 / 像素管理）"
+  },
+  "permissions": ["storage", "cookies", "declarativeNetRequest"],
+  "host_permissions": [
+    "https://graph.facebook.com/*",
+    "https://www.facebook.com/*",
+    "https://business.facebook.com/*",
+    "https://b-graph.facebook.com/*",
+    "https://adsmanager.facebook.com/*",
+    "https://adsmanager-graph.facebook.com/*"
+  ]
+}

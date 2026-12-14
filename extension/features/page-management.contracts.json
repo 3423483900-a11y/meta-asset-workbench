@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "description": "主页管理工作台测试契约（覆盖主页列表分页、目标用户解析、切换主页身份、密码重验、个人批量授权、管理员名册与撤销邀请）",
+  "fixture": {
+    "reads": {
+      "listPages": {},
+      "readPageAdsEligibility": {},
+      "readPageAdminPermissions": {},
+      "resolvePageTargetUser": {}
+    },
+    "writes": {
+      "switchPageProfile": {},
+      "reauthPagePassword": {},
+      "invitePagePersonalAdmin": {},
+      "cancelPageAdminInvite": {},
+      "removePagePersonalAdmin": {},
+      "removePagePartnerBm": {}
+    }
+  }
+}

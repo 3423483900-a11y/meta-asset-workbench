@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "reads": {
+    "verifyIdentity": {},
+    "readTwoStepChallenge": {},
+    "listTwoStepMethods": {}
+  },
+  "writes": {
+    "sendTwoStepCode": {},
+    "validateTwoStepCode": {}
+  },
+  "identities": {
+    "A": {
+      "accountId": "10001",
+      "bmId": "20001",
+      "role": "A",
+      "accountName": "测试账号 A",
+      "bmName": "星河工作室",
+      "businesses": [
+        { "id": "20001", "name": "星河工作室" }
+      ]
+    },
+    "B": {
+      "accountId": "10002",
+      "bmId": "20002",
+      "role": "B",
+      "accountName": "测试账号 B",
+      "bmName": "远山传媒",
+      "businesses": [
+        { "id": "20002", "name": "远山传媒" }
+      ]
+    }
+  },
+  "scenarios": {
+    "missing": {
+      "code": "AUTH_MISSING",
+      "message": "缺少账号授权"
+    },
+    "expired": {
+      "code": "AUTH_EXPIRED",
+      "message": "账号授权已失效"
+    },
+    "unknown-bm": {
+      "code": "BM_UNVERIFIED",
+      "message": "当前 BM 无法核实"
+    }
+  }
+}

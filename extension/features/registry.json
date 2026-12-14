@@ -1,0 +1,9 @@
+[
+  { "module": "./asset-lookup.mjs", "contracts": "./asset-lookup.contracts.json" },
+  { "module": "./share.mjs", "contracts": "./share.contracts.json" },
+  { "module": "./accept.mjs", "contracts": "./accept.contracts.json" },
+  { "module": "./assign.mjs", "contracts": "./assign.contracts.json" },
+  { "module": "./pixel-management.mjs", "contracts": "./pixel-management.contracts.json" },
+  { "module": "./bm-management.mjs", "contracts": "./bm-management.contracts.json" },
+  { "module": "./page-management.mjs", "contracts": "./page-management.contracts.json" }
+]

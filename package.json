@@ -1,0 +1,10 @@
+{
+  "name": "meta-asset-workbench",
+  "version": "2.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:ui": "npm --prefix ui-src run build",
+    "pack": "node scripts/pack-release.mjs"
+  }
+}

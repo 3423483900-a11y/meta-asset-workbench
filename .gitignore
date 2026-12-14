@@ -1,0 +1,13 @@
+.worktrees/
+node_modules/
+ui-src/node_modules/
+.test-output/
+.agents/
+.dsh/
+.env
+.env.*
+*.har
+*.zip
+System.Collections.*
+.DS_Store
+Thumbs.db

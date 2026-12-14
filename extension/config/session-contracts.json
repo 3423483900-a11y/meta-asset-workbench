@@ -1,0 +1,714 @@
+{
+  "version": 1,
+  "channel": "browser-session",
+  "reads": {
+    "verifyIdentity": {
+      "channel": "browser-session",
+      "operation": "verifyIdentity",
+      "apiVersion": "v16.0",
+      "method": "GET",
+      "strategy": "graph",
+      "token": "EAAI",
+      "fallbackTokens": ["EAAB"],
+      "path": ["me", "businesses"]
+    },
+    "listPixels": {
+      "channel": "browser-session",
+      "operation": "listPixels",
+      "apiVersion": "v16.0",
+      "method": "GET",
+      "strategy": "graph",
+      "token": "EAAB",
+      "fallbackToken": "EAAI",
+      "path": ["{bmId}", "owned_pixels"]
+    },
+    "listAdAccounts": {
+      "channel": "browser-session",
+      "operation": "listAdAccounts",
+      "apiVersion": "v16.0",
+      "method": "GET",
+      "strategy": "graph",
+      "token": "EAAI",
+      "fallbackTokens": ["EAAB"],
+      "path": ["{bmId}"]
+    },
+    "checkShareSource": {
+      "channel": "browser-session",
+      "operation": "checkShareSource",
+      "apiVersion": "v16.0",
+      "method": "GET",
+      "strategy": "graph",
+      "token": "EAAI",
+      "fallbackTokens": ["EAAB"],
+      "path": ["me", "businesses"]
+    },
+    "checkShareTarget": {
+      "channel": "browser-session",
+      "operation": "checkShareTarget",
+      "apiVersion": "v16.0",
+      "method": "GET",
+      "strategy": "local",
+      "token": "none",
+      "path": []
+    },
+    "readShareEvidence": {
+      "channel": "browser-session",
+      "operation": "readShareEvidence",
+      "apiVersion": "v16.0",
+      "method": "GET",
+      "strategy": "graphql",
+      "path": ["latest", "settings", "events_dataset_and_pixel"],
+      "graphql": {
+        "friendlyName": "BizKitSettingsBusinessAssetsListPaginationQuery",
+        "docId": "28742733598710547"
+      },
+      "graphqlQueries": {
+        "assetList": {
+          "friendlyName": "BizKitSettingsBusinessAssetsListPaginationQuery",
+          "docId": "28742733598710547"
+        },
+        "statusBanner": {
+          "friendlyName": "BizKitSettingsAssetStatusBannerQuery",
+          "docId": "27883096114632444"
+        }
+      }
+    },
+    "listPendingAgreements": {
+      "channel": "browser-session",
+      "operation": "listPendingAgreements",
+      "apiVersion": "v16.0",
+      "method": "GET",
+      "strategy": "graphql",
+      "path": [],
+      "graphql": {
+        "friendlyName": "BizKitSettingsBusinessAssetsListPaginationQuery",
+        "docId": "28742733598710547"
+      },
+      "graphqlQueries": {
+        "assetList": {
+          "friendlyName": "BizKitSettingsBusinessAssetsListPaginationQuery",
+          "docId": "28742733598710547"
+        },
+        "statusBanner": {
+          "friendlyName": "BizKitSettingsAssetStatusBannerQuery",
+          "docId": "27883096114632444"
+        },
+        "pendingNotice": {
+          "friendlyName": "BizKitSettingsPendingAssetNoticeQuery",
+          "docId": "28652392467728708"
+        }
+      }
+    },
+    "listAgreementAssets": {
+      "channel": "browser-session",
+      "operation": "listAgreementAssets",
+      "apiVersion": "v16.0",
+      "method": "GET",
+      "strategy": "graphql",
+      "path": [],
+      "graphql": {
+        "friendlyName": "BizKitSettingsBusinessAssetsListPaginationQuery",
+        "docId": "28742733598710547"
+      },
+      "graphqlQueries": {
+        "assetList": {
+          "friendlyName": "BizKitSettingsBusinessAssetsListPaginationQuery",
+          "docId": "28742733598710547"
+        },
+        "statusBanner": {
+          "friendlyName": "BizKitSettingsAssetStatusBannerQuery",
+          "docId": "27883096114632444"
+        },
+        "pendingNotice": {
+          "friendlyName": "BizKitSettingsPendingAssetNoticeQuery",
+          "docId": "28652392467728708"
+        }
+      }
+    },
+    "readAgreementStatus": {
+      "channel": "browser-session",
+      "operation": "readAgreementStatus",
+      "apiVersion": "v16.0",
+      "method": "GET",
+      "strategy": "graphql",
+      "path": [],
+      "graphql": {
+        "friendlyName": "BizKitSettingsBusinessAssetsListPaginationQuery",
+        "docId": "28742733598710547"
+      },
+      "graphqlQueries": {
+        "assetList": {
+          "friendlyName": "BizKitSettingsBusinessAssetsListPaginationQuery",
+          "docId": "28742733598710547"
+        },
+        "statusBanner": {
+          "friendlyName": "BizKitSettingsAssetStatusBannerQuery",
+          "docId": "27883096114632444"
+        },
+        "pendingNotice": {
+          "friendlyName": "BizKitSettingsPendingAssetNoticeQuery",
+          "docId": "28652392467728708"
+        }
+      }
+    },
+    "readReceiverPermissions": {
+      "channel": "browser-session",
+      "operation": "readReceiverPermissions",
+      "apiVersion": "v16.0",
+      "method": "GET",
+      "strategy": "graphql",
+      "path": [],
+      "graphql": {
+        "friendlyName": "BizKitSettingsBusinessAssetsListPaginationQuery",
+        "docId": "28742733598710547"
+      },
+      "graphqlQueries": {
+        "assetList": {
+          "friendlyName": "BizKitSettingsBusinessAssetsListPaginationQuery",
+          "docId": "28742733598710547"
+        },
+        "statusBanner": {
+          "friendlyName": "BizKitSettingsAssetStatusBannerQuery",
+          "docId": "27883096114632444"
+        }
+      }
+    },
+    "readAssignmentAccount": {
+      "channel": "browser-session",
+      "operation": "readAssignmentAccount",
+      "apiVersion": "v16.0",
+      "method": "GET",
+      "strategy": "graph",
+      "token": "EAAB",
+      "fallbackToken": "EAAI",
+      "path": ["act_{adAccountId}"]
+    },
+    "readAssignmentRelation": {
+      "channel": "browser-session",
+      "operation": "readAssignmentRelation",
+      "apiVersion": "v16.0",
+      "method": "GET",
+      "strategy": "graph",
+      "token": "EAAB",
+      "path": ["{pixelId}", "shared_accounts"]
+    },
+    "listBusinesses": {
+      "channel": "browser-session",
+      "operation": "listBusinesses",
+      "apiVersion": "v16.0",
+      "method": "GET",
+      "strategy": "graph",
+      "token": "EAAI",
+      "fallbackTokens": ["EAAB"],
+      "path": ["me", "businesses"]
+    },
+    "readSelfBusinessUsers": {
+      "channel": "browser-session",
+      "operation": "readSelfBusinessUsers",
+      "apiVersion": "v18.0",
+      "method": "GET",
+      "strategy": "graph",
+      "token": "EAAI",
+      "fallbackTokens": ["EAAB"],
+      "path": ["me", "business_users"]
+    },
+    "listBmPeopleAndInvites": {
+      "channel": "browser-session",
+      "operation": "listBmPeopleAndInvites",
+      "apiVersion": "v16.0",
+      "method": "GET",
+      "strategy": "graphql",
+      "path": ["latest", "settings", "business_users"],
+      "graphql": {
+        "friendlyName": "BizKitSettingsPeopleTableListPaginationQuery",
+        "docId": "28178642815148308"
+      },
+      "graphqlQueries": {
+        "pagination": {
+          "friendlyName": "BizKitSettingsPeopleTableListPaginationQuery",
+          "docId": "28178642815148308"
+        }
+      }
+    },
+    "listBmAdAccounts": {
+      "channel": "browser-session",
+      "operation": "listBmAdAccounts",
+      "apiVersion": "v16.0",
+      "method": "GET",
+      "strategy": "graph",
+      "token": "EAAI",
+      "fallbackTokens": ["EAAB"],
+      "path": ["{bmId}"]
+    },
+    "readBmInvitation": {
+      "channel": "browser-session",
+      "operation": "readBmInvitation",
+      "apiVersion": "v16.0",
+      "method": "GET",
+      "strategy": "ssr-preload",
+      "path": ["invitation"]
+    },
+    "resolveBmPage": {
+      "channel": "browser-session",
+      "operation": "resolveBmPage",
+      "apiVersion": "v16.0",
+      "method": "GET",
+      "strategy": "graphql",
+      "path": ["latest", "settings", "pages"],
+      "graphql": {
+        "friendlyName": "BizKitSettingsClaimPageSelectionTypeaheadQuery",
+        "docId": "27128708340114788"
+      }
+    },
+    "listPages": {
+      "channel": "browser-session",
+      "operation": "listPages",
+      "apiVersion": "v18.0",
+      "method": "GET",
+      "strategy": "graph",
+      "token": "EAAI",
+      "fallbackTokens": ["EAAB"],
+      "path": ["me", "accounts"]
+    },
+    "readPageAdsEligibility": {
+      "channel": "browser-session",
+      "operation": "readPageAdsEligibility",
+      "apiVersion": "v18.0",
+      "method": "GET",
+      "strategy": "graphql",
+      "path": [],
+      "graphql": {
+        "friendlyName": "AccountQualityUserPagesWrapper_UserPageQuery",
+        "docId": "25017863421168325"
+      },
+      "graphqlQueries": {
+        "userPages": {
+          "friendlyName": "AccountQualityUserPagesWrapper_UserPageQuery",
+          "docId": "25017863421168325"
+        },
+        "businessIssues": {
+          "friendlyName": "AccountQualityBusinessAdvertisingIssuesQuery",
+          "docId": "27708385888845923"
+        }
+      }
+    },
+    "readPageAdminPermissions": {
+      "channel": "browser-session",
+      "operation": "readPageAdminPermissions",
+      "apiVersion": "v18.0",
+      "method": "GET",
+      "strategy": "ssr-preload",
+      "path": ["settings"]
+    },
+    "resolvePageTargetUser": {
+      "channel": "browser-session",
+      "operation": "resolvePageTargetUser",
+      "apiVersion": "v18.0",
+      "method": "GET",
+      "strategy": "graphql",
+      "path": [],
+      "graphql": {
+        "friendlyName": "useProfilePlusAddPermissionsSearchDataSourceQuery",
+        "docId": "9673725249401044"
+      }
+    },
+    "readTwoStepChallenge": {
+      "channel": "browser-session",
+      "operation": "readTwoStepChallenge",
+      "apiVersion": "v18.0",
+      "method": "GET",
+      "strategy": "graphql",
+      "path": [],
+      "graphql": {
+        "friendlyName": "TwoStepVerificationRootQuery",
+        "docId": "26677319665197312"
+      }
+    },
+    "listTwoStepMethods": {
+      "channel": "browser-session",
+      "operation": "listTwoStepMethods",
+      "apiVersion": "v18.0",
+      "method": "GET",
+      "strategy": "graphql",
+      "path": [],
+      "graphql": {
+        "friendlyName": "TwoStepVerificationChallengePickerDialogQuery",
+        "docId": "29241240255499179"
+      }
+    }
+  },
+  "writes": {
+    "sharePixel": {
+      "channel": "browser-session",
+      "operation": "sharePixel",
+      "apiVersion": "v16.0",
+      "method": "POST",
+      "strategy": "graphql",
+      "path": [],
+      "graphql": {
+        "friendlyName": "BizKitSettingsAddPartnerToAssetMutation",
+        "docId": "27839253259098711"
+      },
+      "graphqlQueries": {
+        "assetList": {
+          "friendlyName": "BizKitSettingsBusinessAssetsListPaginationQuery",
+          "docId": "28742733598710547"
+        },
+        "statusBanner": {
+          "friendlyName": "BizKitSettingsAssetStatusBannerQuery",
+          "docId": "27883096114632444"
+        }
+      },
+      "constants": {
+        "taskIDs": [
+          "187605565181235",
+          "430026361371672",
+          "858333324749217",
+          "213091122906638"
+        ],
+        "surfaceParams": {
+          "entry_point": "BIZWEB_SETTINGS_ASSETS_VIEW_DETAILS_HEADER",
+          "flow_source": "BIZ_WEB",
+          "tab": "EVENTS_DATASET_AND_PIXEL"
+        }
+      }
+    },
+    "acceptAgreement": {
+      "channel": "browser-session",
+      "operation": "acceptAgreement",
+      "apiVersion": "v16.0",
+      "method": "POST",
+      "strategy": "graph",
+      "token": "EAAB",
+      "fallbackTokens": ["EAAI"],
+      "path": ["{agreementId}"],
+      "graphqlQueries": {
+        "assetList": {
+          "friendlyName": "BizKitSettingsBusinessAssetsListPaginationQuery",
+          "docId": "28742733598710547"
+        },
+        "statusBanner": {
+          "friendlyName": "BizKitSettingsAssetStatusBannerQuery",
+          "docId": "27883096114632444"
+        },
+        "pendingNotice": {
+          "friendlyName": "BizKitSettingsPendingAssetNoticeQuery",
+          "docId": "28652392467728708"
+        }
+      },
+      "constants": {
+        "request_status": "APPROVE"
+      }
+    },
+    "assignPixel": {
+      "channel": "browser-session",
+      "operation": "assignPixel",
+      "apiVersion": "v16.0",
+      "method": "POST",
+      "strategy": "graph",
+      "token": "EAAB",
+      "path": ["{pixelId}", "shared_accounts"]
+    },
+    "acceptBmInvitation": {
+      "channel": "browser-session",
+      "operation": "acceptBmInvitation",
+      "apiVersion": "v16.0",
+      "method": "POST",
+      "strategy": "form",
+      "path": ["business", "invitation", "login"],
+      "constants": {
+        "receiveMarketingMessages": "false"
+      }
+    },
+    "inviteBmMember": {
+      "channel": "browser-session",
+      "operation": "inviteBmMember",
+      "apiVersion": "v25.0",
+      "method": "POST",
+      "strategy": "graph",
+      "token": "EAAI",
+      "path": ["{bmId}", "business_users"],
+      "graphql": {
+        "friendlyName": "BizKitSettingsInvitePeopleModalMutation",
+        "docId": "39532083969769717"
+      },
+      "constants": {
+        "graphRoles": ["EMPLOYEE"],
+        "inviteOriginSurface": "MBS_INVITE_USER_FLOW",
+        "roleTaskIds": {
+          "EMPLOYEE": ["926381894526285"],
+          "ADMIN": [
+            "926381894526285",
+            "603931664885191",
+            "1327662214465567",
+            "862159105082613",
+            "6161001899617846786",
+            "1633404653754086",
+            "967306614466178",
+            "2848818871965443",
+            "245181923290198",
+            "388517145453246"
+          ]
+        }
+      }
+    },
+    "cancelBmInvite": {
+      "channel": "browser-session",
+      "operation": "cancelBmInvite",
+      "apiVersion": "v19.0",
+      "method": "POST",
+      "strategy": "graph",
+      "token": "EAAB",
+      "path": ["{pendingInviteId}"]
+    },
+    "removeBmMember": {
+      "channel": "browser-session",
+      "operation": "removeBmMember",
+      "apiVersion": "v16.0",
+      "method": "POST",
+      "strategy": "graphql",
+      "path": [],
+      "graphql": {
+        "friendlyName": "BizKitSettingsRemoveBusinessUserMutation",
+        "docId": "23932916982960697"
+      },
+      "graphqlQueries": {
+        "sensitiveActionReview": {
+          "friendlyName": "GetBusinessSensitiveActionEnumQuery",
+          "docId": "9664231750291365"
+        },
+        "approvalReview": {
+          "friendlyName": "RequestBusinessRemoveUserReviewMutation",
+          "docId": "31614402864872078"
+        }
+      },
+      "constants": {
+        "surfaceParams": {
+          "entry_point": "BIZWEB_SETTINGS_PEOPLE_TAB",
+          "flow_source": "BIZ_WEB",
+          "tab": "BUSINESS_USERS"
+        }
+      }
+    },
+    "requestBmAdAccountAccess": {
+      "channel": "browser-session",
+      "operation": "requestBmAdAccountAccess",
+      "apiVersion": "v16.0",
+      "method": "POST",
+      "strategy": "graphql",
+      "path": [],
+      "graphql": {
+        "friendlyName": "BizKitSettingsRequestAdAccountAccessMutation",
+        "docId": "23962130140039997"
+      },
+      "constants": {
+        "roleMap": {
+          "full": [
+            "151821535410699",
+            "610690166001223",
+            "864195700451909",
+            "186595505260379"
+          ],
+          "advertise": [
+            "151821535410699",
+            "610690166001223",
+            "186595505260379"
+          ],
+          "view": [
+            "151821535410699"
+          ]
+        },
+        "defaultAccessLevel": "full"
+      }
+    },
+    "claimBmAdAccount": {
+      "channel": "browser-session",
+      "operation": "claimBmAdAccount",
+      "apiVersion": "v16.0",
+      "method": "POST",
+      "strategy": "graph",
+      "token": "EAAB",
+      "fallbackTokens": ["EAAI"],
+      "path": ["{bmId}", "owned_ad_accounts"]
+    },
+    "removeBmAdAccount": {
+      "channel": "browser-session",
+      "operation": "removeBmAdAccount",
+      "apiVersion": "v16.0",
+      "method": "POST",
+      "strategy": "graphql",
+      "path": [],
+      "graphql": {
+        "friendlyName": "BizKitSettingsRemoveAdAccountMutation",
+        "docId": "24277713691817857"
+      }
+    },
+    "claimBmPage": {
+      "channel": "browser-session",
+      "operation": "claimBmPage",
+      "apiVersion": "v16.0",
+      "method": "POST",
+      "strategy": "graphql",
+      "path": [],
+      "graphql": {
+        "friendlyName": "BizKitSettingsClaimPageMutation",
+        "docId": "27720923774230959"
+      }
+    },
+    "requestBmPageAccess": {
+      "channel": "browser-session",
+      "operation": "requestBmPageAccess",
+      "apiVersion": "v16.0",
+      "method": "POST",
+      "strategy": "graphql",
+      "path": [],
+      "graphql": {
+        "friendlyName": "BizKitSettingsRequestPageAccessMutation",
+        "docId": "10033536553333424"
+      },
+      "graphqlQueries": {
+        "roleTasks": {
+          "friendlyName": "BizKitSettingsRequestPageSelectRoleStepQuery",
+          "docId": "26846567001663749"
+        }
+      },
+      "constants": {
+        "taskCatalogs": {
+          "PROFILE_PLUS_DELEGATE_PAGE": {
+            "PROFILE_PLUS_FULL_CONTROL": "290727579301631",
+            "PROFILE_PLUS_MANAGE": "2565488997052663",
+            "PROFILE_PLUS_FACEBOOK_ACCESS": "461340961883703",
+            "PROFILE_PLUS_CREATE_CONTENT": "556750461849806",
+            "PROFILE_PLUS_MODERATE": "275298030109664",
+            "PROFILE_PLUS_MESSAGING": "696659004201852",
+            "PROFILE_PLUS_ADVERTISE": "270956550540539",
+            "PROFILE_PLUS_ANALYZE": "794616964377599",
+            "PROFILE_PLUS_REVENUE": "997951390947110",
+            "PROFILE_PLUS_CREATIVE_MANAGEMENT": "1370797498202499",
+            "PROFILE_PLUS_CREATOR_MANAGEMENT": "967977242754531"
+          },
+          "LEGACY_PAGE": {
+            "ADVERTISE": "2012064802375865",
+            "ANALYZE": "1664540536918255"
+          }
+        },
+        "softImpliedTasks": {
+          "PROFILE_PLUS_ADVERTISE": ["794616964377599"]
+        },
+        "defaultTaskKeys": ["ANALYZE", "ADVERTISE"]
+      }
+    },
+    "switchPageProfile": {
+      "channel": "browser-session",
+      "operation": "switchPageProfile",
+      "apiVersion": "v18.0",
+      "method": "POST",
+      "strategy": "graphql",
+      "path": [],
+      "graphql": {
+        "friendlyName": "CometProfileSwitchMutation",
+        "docId": "29569331136046912"
+      }
+    },
+    "reauthPagePassword": {
+      "channel": "browser-session",
+      "operation": "reauthPagePassword",
+      "apiVersion": "v18.0",
+      "method": "POST",
+      "strategy": "graphql",
+      "path": [],
+      "graphql": {
+        "friendlyName": "ProfilePlusMarkReauthedMutation",
+        "docId": "24066063156313418"
+      },
+      "graphqlQueries": {
+        "reauthStep": {
+          "friendlyName": "ProfilePlusReauthPasswordStepQuery",
+          "docId": "23900760922861576"
+        }
+      }
+    },
+    "invitePagePersonalAdmin": {
+      "channel": "browser-session",
+      "operation": "invitePagePersonalAdmin",
+      "apiVersion": "v18.0",
+      "method": "POST",
+      "strategy": "graphql",
+      "path": [],
+      "graphql": {
+        "friendlyName": "ProfilePlusCoreAppAdminInviteMutation",
+        "docId": "28337766255905652"
+      },
+      "constants": {
+        "grantFullControl": true,
+        "scale": 2
+      }
+    },
+    "cancelPageAdminInvite": {
+      "channel": "browser-session",
+      "operation": "cancelPageAdminInvite",
+      "apiVersion": "v18.0",
+      "method": "POST",
+      "strategy": "graphql",
+      "path": [],
+      "graphql": {
+        "friendlyName": "ProfilePlusCancelAdminInviteMutation",
+        "docId": "29139951252361418"
+      },
+      "constants": {
+        "scale": 2
+      }
+    },
+    "removePagePersonalAdmin": {
+      "channel": "browser-session",
+      "operation": "removePagePersonalAdmin",
+      "apiVersion": "v18.0",
+      "method": "POST",
+      "strategy": "graphql",
+      "path": [],
+      "graphql": {
+        "friendlyName": "ProfilePlusRemoveCoreAppAdminMutation",
+        "docId": "9529441547128945"
+      },
+      "constants": {
+        "grantFullControl": false
+      }
+    },
+    "removePagePartnerBm": {
+      "channel": "browser-session",
+      "operation": "removePagePartnerBm",
+      "apiVersion": "v18.0",
+      "method": "POST",
+      "strategy": "graphql",
+      "path": [],
+      "graphql": {
+        "friendlyName": "ProfilePlusRemoveAgencyMutation",
+        "docId": "5189585554406306"
+      }
+    },
+    "sendTwoStepCode": {
+      "channel": "browser-session",
+      "operation": "sendTwoStepCode",
+      "apiVersion": "v18.0",
+      "method": "POST",
+      "strategy": "graphql",
+      "path": [],
+      "graphql": {
+        "friendlyName": "useTwoStepVerificationSendCodeMutation",
+        "docId": "27297512486584094"
+      }
+    },
+    "validateTwoStepCode": {
+      "channel": "browser-session",
+      "operation": "validateTwoStepCode",
+      "apiVersion": "v18.0",
+      "method": "POST",
+      "strategy": "graphql",
+      "path": [],
+      "graphql": {
+        "friendlyName": "useTwoFactorLoginValidateCodeMutation",
+        "docId": "29046425138349150"
+      }
+    }
+  }
+}
