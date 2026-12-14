@@ -6,9 +6,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   CHROME_QA_SCRIPTS,
-  CONTROLLED_SECRET_TEST_RULES,
+  CONTROLLED_SYNTHETIC_CANARIES,
   DEFAULT_MAX_TEXT_SCAN_BYTES,
   EXCLUDED_SCAN_DIRS,
+  REQUIRED_PACKAGE_ENTRIES,
+  computeCanaryDigest,
   formatStaticStage,
   parseArgs,
   runStaticChecks,
@@ -148,8 +150,8 @@ test('干净夹具通过五类静态扫描，允许退役黑名单、外置配�
       ].join('\n'));
     },
     async dir => {
-      const result = await runStaticChecks(dir);
-      assert.equal(result.ok, true, `预期干净夹具通过，实际 findings=${JSON.stringify(result.findings)}`);
+      const result = await runStaticChecks(dir, { requireReleaseEntries: false });
+      assert.equal(result.ok, true, `预期显式放行非发布夹具时通过，实际 findings=${JSON.stringify(result.findings)}`);
       assert.equal(result.findings.length, 0);
     }
   );
@@ -520,57 +522,231 @@ test('OPT-001：全目录枚举覆盖根文件/extension/ui-src/tests/qa/docs/sc
   );
 });
 
-test('OPT-001：受控测试仅放行声明规则，同一文件内出现未授权敏感凭证仍阻断', async () => {
-  const controlledFile = 'tests/page-transport-and-crypto.test.mjs';
-  assert.equal(CONTROLLED_SECRET_TEST_RULES.get(controlledFile)?.has('secret-pwd-browser-envelope'), true);
-  const fakePwd = '#PWD_' + 'BROWSER:5:1733000000:AbCdEf1234567890';
-  const fakeToken = 'EAA' + 'B0123456789abcdefghijklmnopqrstuvwxyzEFGH9999';
+test('OPT-001：受控测试仅按精确文件与合成探针哈希放行，同文件新增同类未登记匹配或跨文件复用均阻断且零回显', async () => {
+  const controlledFile = 'tests/session-diagnostics.test.mjs';
+  const approvedCUser = 'c_' + 'user=1000100010001';
+  const approvedXs = 'xs=' + 'secret_xs';
+  const approvedPwd = '#PWD_' + 'BROWSER:5:1700000000:';
+  assert.equal(
+    CONTROLLED_SYNTHETIC_CANARIES.get(controlledFile)?.has(computeCanaryDigest('secret-cookie-xs', approvedXs)),
+    true
+  );
+
+  const unregisteredCUser = 'c_' + 'user=999888777666555';
+  const unregisteredXs = 'xs=' + 'unregistered_prod_999';
+  const unregisteredPwd = '#PWD_' + 'BROWSER:5:1799999999:AbCdEf';
 
   await withTempFixture(
     async dir => {
-      await writeFixtureFile(dir, controlledFile, `const expected = '${fakePwd}';\n`);
+      await writeFixtureFile(
+        dir,
+        controlledFile,
+        `const ok = '${approvedCUser}; ${approvedXs}; ${approvedPwd}cipher';\n`
+      );
     },
     async dir => {
       const okRes = await scanSecretLeaks(dir);
-      assert.equal(okRes.ok, true, `受控测试命中的授权规则应放行，实际 findings=${JSON.stringify(okRes.findings)}`);
+      assert.equal(okRes.ok, true, `已登记合成探针应放行，实际 findings=${JSON.stringify(okRes.findings)}`);
 
-      await writeFixtureFile(dir, controlledFile, `const expected = '${fakePwd}';\nconst bad = '${fakeToken}';\n`);
+      // 同文件新增同类未登记匹配必须全部阻断
+      await writeFixtureFile(
+        dir,
+        controlledFile,
+        [
+          `const ok = '${approvedCUser}; ${approvedXs}; ${approvedPwd}cipher';`,
+          `const bad1 = '${unregisteredCUser}';`,
+          `const bad2 = '${unregisteredXs}';`,
+          `const bad3 = '${unregisteredPwd}';`
+        ].join('\n') + '\n'
+      );
       const badRes = await scanSecretLeaks(dir);
       assert.equal(badRes.ok, false);
-      assert.equal(badRes.findings.length, 1);
-      assert.equal(badRes.findings[0].file, controlledFile);
-      assert.equal(badRes.findings[0].line, 2);
-      assert.equal(badRes.findings[0].rule, 'secret-meta-access-token');
-      assert.equal(badRes.findings[0].detail.includes(fakeToken.slice(0, 6)), false);
+      assert.equal(badRes.findings.length, 3);
+      assert.deepEqual(
+        badRes.findings.map(f => ({ file: f.file, line: f.line, rule: f.rule })),
+        [
+          { file: controlledFile, line: 2, rule: 'secret-cookie-c-user' },
+          { file: controlledFile, line: 3, rule: 'secret-cookie-xs' },
+          { file: controlledFile, line: 4, rule: 'secret-pwd-browser-envelope' }
+        ]
+      );
+      const formatted = formatStaticStage('全仓脱敏泄漏扫描', badRes);
+      const allOutput = [formatted.header, ...formatted.findingLines].join('\n');
+      assert.equal(allOutput.includes('999888'), false);
+      assert.equal(allOutput.includes('unregistered'), false);
+      assert.equal(allOutput.includes('1799999999'), false);
+
+      // 将同一已批准合成探针复制到其他文件必须阻断
+      await writeFixtureFile(dir, 'tests/other-uncontrolled.test.mjs', `const leaked = '${approvedXs}';\n`);
+      const crossFileRes = await scanSecretLeaks(dir);
+      assert.equal(crossFileRes.ok, false);
+      assert.equal(
+        crossFileRes.findings.some(f => f.file === 'tests/other-uncontrolled.test.mjs' && f.rule === 'secret-cookie-xs'),
+        true
+      );
     }
   );
 });
 
-test('OPT-001：大文本跳过须有显式结构化与终端报告，大二进制不误报为大文本跳过', async () => {
+test('OPT-001：非发布大文本跳过仅显式报告，但超限发布目录/必需产物必须阻断放行', async () => {
   const largeText = 'safe line content\n'.repeat(40); // > 256 bytes
   const largeBinary = Buffer.concat([Buffer.from('PNG\0header'), Buffer.alloc(400, 0x41)]);
 
+  // 1. 仅非发布大文档与大二进制：非发布大文档显式跳过报告且不阻断，大二进制不误报
   await withTempFixture(
     async dir => {
       await writeFixtureFile(dir, 'docs/large-notes.txt', largeText);
-      await writeFixtureFile(dir, 'extension/ui-dist/huge-bundle.js', largeText);
       await writeFixtureFile(dir, 'docs/large-blob.dat', largeBinary);
     },
     async dir => {
       const secretRes = await scanSecretLeaks(dir, { maxFileBytes: 256 });
       assert.equal(secretRes.ok, true);
-      const skippedFiles = new Set(secretRes.skipped.map(item => item.file));
-      assert.equal(skippedFiles.has('docs/large-notes.txt'), true);
-      assert.equal(skippedFiles.has('extension/ui-dist/huge-bundle.js'), true);
-      assert.equal(skippedFiles.has('docs/large-blob.dat'), false);
+      assert.equal(secretRes.findings.length, 0);
+      assert.equal(secretRes.skipped.length, 1);
+      assert.equal(secretRes.skipped[0].file, 'docs/large-notes.txt');
 
       const formatted = formatStaticStage('全仓脱敏泄漏扫描', secretRes);
-      assert.match(formatted.header, /skipped: 2/);
-      assert.equal(formatted.skippedLines.some(line => line.includes('[SKIP] docs/large-notes.txt') && line.includes('> 256 bytes')), true);
+      assert.match(formatted.header, /skipped: 1/);
+      assert.equal(
+        formatted.skippedLines.some(line => line.includes('[SKIP] docs/large-notes.txt') && line.includes('> 256 bytes')),
+        true
+      );
       assert.equal(formatted.skippedLines.some(line => line.includes('safe line content')), false);
+    }
+  );
+
+  // 2. 必需发布产物或发布目录文件超预算未完成扫描：绝对不可给绿灯
+  await withTempFixture(
+    async dir => {
+      await writeFixtureFile(
+        dir,
+        'extension/manifest.json',
+        JSON.stringify({
+          manifest_version: 3,
+          icons: { '16': 'icons/16.png' },
+          background: { service_worker: 'background.mjs', type: 'module' }
+        })
+      );
+      await writeFixtureFile(dir, 'extension/background.mjs', 'export {};\n');
+      await writeFixtureFile(dir, 'extension/icons/16.png', Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]));
+      await writeFixtureFile(
+        dir,
+        'extension/workbench.html',
+        '<script type="module" src="ui-dist/huge-bundle.js"></script>\n'
+      );
+      await writeFixtureFile(dir, 'extension/ui-dist/huge-bundle.js', largeText);
+      await writeFixtureFile(
+        dir,
+        'extension/features/registry.json',
+        JSON.stringify([{ module: './bm.mjs' }])
+      );
+      await writeFixtureFile(dir, 'extension/features/bm.mjs', 'export default {};\n');
+    },
+    async dir => {
+      const secretRes = await scanSecretLeaks(dir, { maxFileBytes: 256 });
+      assert.equal(secretRes.ok, false);
+      assert.equal(secretRes.skipped.some(item => item.file === 'extension/ui-dist/huge-bundle.js'), true);
+      assert.equal(
+        secretRes.findings.some(
+          f => f.file === 'extension/ui-dist/huge-bundle.js' && f.rule === 'release-asset-scan-incomplete'
+        ),
+        true
+      );
 
       const pkgRes = await scanForbiddenAndPackage(dir, { maxFileBytes: 256 });
-      assert.equal(pkgRes.skipped.some(item => item.file === 'extension/ui-dist/huge-bundle.js' && item.reason === 'artifact-exceeds-limit'), true);
+      assert.equal(pkgRes.ok, false);
+      assert.equal(
+        pkgRes.skipped.some(item => item.file === 'extension/ui-dist/huge-bundle.js' && item.reason === 'artifact-exceeds-limit'),
+        true
+      );
+      assert.equal(
+        pkgRes.findings.some(
+          f => f.file === 'extension/ui-dist/huge-bundle.js' && f.rule === 'artifact-scan-incomplete'
+        ),
+        true
+      );
+
+      // 放宽至正常预算后同一干净发布夹具通过
+      const passSecret = await scanSecretLeaks(dir, { maxFileBytes: 65536 });
+      assert.equal(passSecret.ok, true);
+      const passPkg = await scanForbiddenAndPackage(dir, { maxFileBytes: 65536 });
+      assert.equal(passPkg.ok, true);
+    }
+  );
+});
+
+test('OPT-001：发布必需入口缺失、畸形注册表或声明资源为目录时默认阻断，仅显式选项允许非发布夹具跳过', async () => {
+  assert.deepEqual([...REQUIRED_PACKAGE_ENTRIES], [
+    'extension/manifest.json',
+    'extension/workbench.html',
+    'extension/features/registry.json'
+  ]);
+
+  // 1. 空目录默认必须失败，显式 requireReleaseEntries=false 才允许通过
+  await withTempFixture(
+    async () => {},
+    async dir => {
+      const defaultRes = await scanForbiddenAndPackage(dir);
+      assert.equal(defaultRes.ok, false);
+      const rules = new Set(defaultRes.findings.map(f => f.rule));
+      assert.equal(rules.has('package-manifest-missing'), true);
+      assert.equal(rules.has('package-html-missing'), true);
+      assert.equal(rules.has('package-registry-missing'), true);
+
+      const optOutRes = await scanForbiddenAndPackage(dir, { requireReleaseEntries: false });
+      assert.equal(optOutRes.ok, true);
+      assert.equal(optOutRes.findings.length, 0);
+    }
+  );
+
+  // 2. 非数组/空数组/畸形条目 registry.json、非对象 manifest.json 与目录冒充普通文件均阻断
+  await withTempFixture(
+    async dir => {
+      await writeFixtureFile(dir, 'extension/manifest.json', JSON.stringify(['not-an-object']));
+      await writeFixtureFile(dir, 'extension/workbench.html', '<!doctype html><div id="root"></div>\n');
+      await writeFixtureFile(dir, 'extension/features/registry.json', JSON.stringify({ notArray: true }));
+    },
+    async dir => {
+      const res = await scanForbiddenAndPackage(dir);
+      assert.equal(res.ok, false);
+      const rules = new Set(res.findings.map(f => f.rule));
+      assert.equal(rules.has('package-manifest-invalid'), true);
+      assert.equal(rules.has('package-html-missing-asset'), true);
+      assert.equal(rules.has('package-registry-invalid-shape'), true);
+    }
+  );
+
+  await withTempFixture(
+    async dir => {
+      await writeFixtureFile(
+        dir,
+        'extension/manifest.json',
+        JSON.stringify({
+          manifest_version: 3,
+          icons: { '16': 'icons/16.png' },
+          background: { service_worker: 'background.mjs' }
+        })
+      );
+      // 用目录冒充必需普通文件
+      await mkdir(path.join(dir, 'extension/background.mjs'), { recursive: true });
+      await writeFixtureFile(dir, 'extension/icons/16.png', Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]));
+      await writeFixtureFile(dir, 'extension/workbench.html', '<script src="ui-dist/workbench.js"></script>\n');
+      await mkdir(path.join(dir, 'extension/ui-dist/workbench.js'), { recursive: true });
+      await writeFixtureFile(
+        dir,
+        'extension/features/registry.json',
+        JSON.stringify([{ module: './bm.mjs' }, 'bad-entry', {}])
+      );
+      await mkdir(path.join(dir, 'extension/features/bm.mjs'), { recursive: true });
+    },
+    async dir => {
+      const res = await scanForbiddenAndPackage(dir);
+      assert.equal(res.ok, false);
+      const rules = new Set(res.findings.map(f => f.rule));
+      assert.equal(rules.has('package-manifest-missing-asset'), true);
+      assert.equal(rules.has('package-html-missing-asset'), true);
+      assert.equal(rules.has('package-registry-missing-asset'), true);
+      assert.equal(rules.has('package-registry-invalid-entry'), true);
     }
   );
 });

@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { open, readdir, readFile, stat } from 'node:fs/promises';
+import { lstat, open, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
@@ -21,6 +22,12 @@ export const CHROME_QA_HELPER_FILES = new Set(['qa/chrome-driver.mjs']);
 
 export const DEFAULT_MAX_TEXT_SCAN_BYTES = 5 * 1024 * 1024;
 
+export const REQUIRED_PACKAGE_ENTRIES = Object.freeze([
+  'extension/manifest.json',
+  'extension/workbench.html',
+  'extension/features/registry.json'
+]);
+
 export const EXCLUDED_SCAN_DIRS = new Set([
   '.git',
   '.worktrees',
@@ -28,16 +35,46 @@ export const EXCLUDED_SCAN_DIRS = new Set([
   'ui-src/node_modules'
 ]);
 
-export const CONTROLLED_SECRET_TEST_RULES = new Map([
-  ['tests/page-live-unlock-contracts.test.mjs', new Set(['secret-pwd-browser-envelope'])],
-  ['tests/page-transport-and-crypto.test.mjs', new Set(['secret-pwd-browser-envelope'])],
-  ['tests/page-workbench.test.mjs', new Set(['secret-cookie-xs'])],
+export function computeCanaryDigest(ruleName, rawMatch) {
+  return createHash('sha256').update(`${ruleName}\0${rawMatch}`).digest('hex');
+}
+
+// 仅对已核验的受控单测人工合成探针按「精确文件 + 规则名 + 匹配值 SHA-256」放行，
+// 严禁按整文件或整条规则宽泛豁免；同一文件内新增未登记的同类匹配仍必须阻断。
+export const CONTROLLED_SYNTHETIC_CANARIES = new Map([
+  [
+    'tests/page-live-unlock-contracts.test.mjs',
+    new Set(['bf41770965624e93cbbc03b3656e618ee8b45ed2d87cca12e4482144de981d1f'])
+  ],
+  [
+    'tests/page-transport-and-crypto.test.mjs',
+    new Set(['bf41770965624e93cbbc03b3656e618ee8b45ed2d87cca12e4482144de981d1f'])
+  ],
+  [
+    'tests/page-workbench.test.mjs',
+    new Set(['b6208f5457d637a24d33361631c3266fd367c6a3904c483426408dbe1dddb7f0'])
+  ],
   [
     'tests/session-diagnostics.test.mjs',
-    new Set(['secret-cookie-c-user', 'secret-cookie-xs', 'secret-pwd-browser-envelope'])
+    new Set([
+      '642bd6187f870ca9d1f3cd7ae9c7f8503fd209cfa4a9b093dbeb6fa491f197e8',
+      '40c5d695836395d60f7f956b9672961080aa1012dc4f30a3bdbcb925ee3e428a',
+      '964d391a8f4db9b84fabb35c8f821a7c5ea2828104e07c475856fb1ff7e015ee',
+      '56c713930524291ecbc4d2638a00951bb9b697cd991712357b3186cca24f7447',
+      'b611270e0e091126b55b662793ad5f67a4572eb2abe57bf9651aea289799fde5'
+    ])
   ],
-  ['tests/wave6-code-review-fixes.test.mjs', new Set(['secret-pwd-browser-envelope'])],
-  ['tests/wave8-live-protocol-fixes.test.mjs', new Set(['secret-cookie-c-user', 'secret-cookie-xs'])]
+  [
+    'tests/wave6-code-review-fixes.test.mjs',
+    new Set(['91aea9fd39d0ba803f76dc1c3bb0303b7236e104a873b27d94e778db8e7d5799'])
+  ],
+  [
+    'tests/wave8-live-protocol-fixes.test.mjs',
+    new Set([
+      '642bd6187f870ca9d1f3cd7ae9c7f8503fd209cfa4a9b093dbeb6fa491f197e8',
+      '964d391a8f4db9b84fabb35c8f821a7c5ea2828104e07c475856fb1ff7e015ee'
+    ])
+  ]
 ]);
 
 const BINARY_EXTENSIONS = new Set([
@@ -464,9 +501,14 @@ const SECRET_RULES = [
   }
 ];
 
+function isReleaseAssetPath(relPath) {
+  return relPath.startsWith('extension/');
+}
+
 async function walkReleaseFiles(rootDir, { excludedDirs = EXCLUDED_SCAN_DIRS } = {}) {
   const out = [];
-  if (!existsSync(rootDir)) return out;
+  const symlinks = [];
+  if (!existsSync(rootDir)) return { files: out, symlinks };
 
   async function visit(currentDir) {
     const entries = await readdir(currentDir, { withFileTypes: true });
@@ -474,6 +516,10 @@ async function walkReleaseFiles(rootDir, { excludedDirs = EXCLUDED_SCAN_DIRS } =
     for (const entry of entries) {
       const fullPath = path.join(currentDir, entry.name);
       const relPath = toPosixRelative(rootDir, fullPath);
+      if (entry.isSymbolicLink()) {
+        symlinks.push({ fullPath, relPath, name: entry.name });
+        continue;
+      }
       if (entry.isDirectory()) {
         if (excludedDirs.has(relPath)) continue;
         await visit(fullPath);
@@ -484,7 +530,7 @@ async function walkReleaseFiles(rootDir, { excludedDirs = EXCLUDED_SCAN_DIRS } =
   }
 
   await visit(rootDir);
-  return out;
+  return { files: out, symlinks };
 }
 
 async function hasNulInHead(filePath, sampleBytes = 8192) {
@@ -518,17 +564,19 @@ async function readTextForScan(filePath, maxFileBytes) {
   return { kind: 'text', text: rawBuffer.toString('utf8'), bytes: rawBuffer.length };
 }
 
-function scanTextLinesWithSecretRules(relPath, text, { allowedRules = null, rulePrefix = '' } = {}) {
+function scanTextLinesWithSecretRules(relPath, text, { allowedCanaryDigests = null, rulePrefix = '' } = {}) {
   const findings = [];
   const lines = text.split(/\r?\n/);
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index];
     for (const rule of SECRET_RULES) {
-      if (allowedRules && allowedRules.has(rule.name)) continue;
       rule.regex.lastIndex = 0;
       let match;
       while ((match = rule.regex.exec(line)) !== null) {
         if (!rule.check(match)) continue;
+        if (allowedCanaryDigests && allowedCanaryDigests.has(computeCanaryDigest(rule.name, match[0]))) {
+          continue;
+        }
         findings.push({
           file: relPath,
           line: index + 1,
@@ -546,12 +594,12 @@ export async function scanSecretLeaks(
   {
     maxFileBytes = DEFAULT_MAX_TEXT_SCAN_BYTES,
     excludedDirs = EXCLUDED_SCAN_DIRS,
-    controlledTestRules = CONTROLLED_SECRET_TEST_RULES
+    controlledCanaries = CONTROLLED_SYNTHETIC_CANARIES
   } = {}
 ) {
   const findings = [];
   const skipped = [];
-  const files = await walkReleaseFiles(rootDir, { excludedDirs });
+  const { files } = await walkReleaseFiles(rootDir, { excludedDirs });
 
   for (const { fullPath, relPath } of files) {
     const inspected = await readTextForScan(fullPath, maxFileBytes);
@@ -562,12 +610,20 @@ export async function scanSecretLeaks(
         limitBytes: inspected.limitBytes,
         reason: 'large-text-exceeds-limit'
       });
+      if (isReleaseAssetPath(relPath)) {
+        findings.push({
+          file: relPath,
+          line: 1,
+          rule: 'release-asset-scan-incomplete',
+          detail: '发布目录文本文件超出扫描上限，扫描不完整，阻断放行'
+        });
+      }
       continue;
     }
     if (inspected.kind !== 'text') continue;
 
-    const allowedRules = controlledTestRules.get(relPath) ?? null;
-    findings.push(...scanTextLinesWithSecretRules(relPath, inspected.text, { allowedRules }));
+    const allowedCanaryDigests = controlledCanaries.get(relPath) ?? null;
+    findings.push(...scanTextLinesWithSecretRules(relPath, inspected.text, { allowedCanaryDigests }));
   }
 
   return { ok: findings.length === 0, findings, skipped };
@@ -703,18 +759,52 @@ function scanArtifactRemoteResources(relPath, ext, text) {
   return findings;
 }
 
+async function inspectRegularFileInside(baseDir, fullPath) {
+  let entryStat;
+  try {
+    entryStat = await lstat(fullPath);
+  } catch {
+    return { ok: false, reason: 'missing' };
+  }
+  if (!entryStat.isFile()) {
+    return { ok: false, reason: 'not-regular-file' };
+  }
+  try {
+    const [realBase, realTarget] = await Promise.all([realpath(baseDir), realpath(fullPath)]);
+    const relative = path.relative(realBase, realTarget);
+    if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
+      return { ok: false, reason: 'escaped-base' };
+    }
+  } catch {
+    return { ok: false, reason: 'unresolvable' };
+  }
+  return { ok: true, size: entryStat.size };
+}
+
 export async function scanForbiddenAndPackage(
   rootDir,
   {
     maxFileBytes = DEFAULT_MAX_TEXT_SCAN_BYTES,
-    excludedDirs = EXCLUDED_SCAN_DIRS
+    excludedDirs = EXCLUDED_SCAN_DIRS,
+    requireReleaseEntries = true
   } = {}
 ) {
   const findings = [];
   const skipped = [];
-  const files = await walkReleaseFiles(rootDir, { excludedDirs });
+  const { files, symlinks } = await walkReleaseFiles(rootDir, { excludedDirs });
 
   // 1. 独立禁入文件检查（不依赖 .gitignore）
+  for (const { relPath } of symlinks) {
+    if (isReleaseAssetPath(relPath)) {
+      findings.push({
+        file: relPath,
+        line: 1,
+        rule: 'package-forbidden-extension-symlink',
+        detail: '扩展发布目录禁止包含符号链接'
+      });
+    }
+  }
+
   for (const { relPath, name } of files) {
     const lowerName = name.toLowerCase();
     const ext = path.extname(lowerName);
@@ -749,7 +839,7 @@ export async function scanForbiddenAndPackage(
       });
     }
 
-    if (relPath.startsWith('extension/')) {
+    if (isReleaseAssetPath(relPath)) {
       if (
         relPath.includes('/node_modules/') ||
         EXTENSION_FORBIDDEN_EXTENSIONS.has(ext) ||
@@ -765,44 +855,126 @@ export async function scanForbiddenAndPackage(
     }
   }
 
-  // 2. 扩展打包清单与本地引用完整性检查
+  // 2. 扩展打包清单与必需入口完整性检查（发布默认 fail-closed）
   const extensionDir = path.join(rootDir, 'extension');
   const manifestPath = path.join(extensionDir, 'manifest.json');
-  if (existsSync(manifestPath)) {
+  const manifestCheck = await inspectRegularFileInside(extensionDir, manifestPath);
+  if (!manifestCheck.ok) {
+    if (manifestCheck.reason !== 'missing' || requireReleaseEntries) {
+      findings.push({
+        file: 'extension/manifest.json',
+        line: 1,
+        rule: manifestCheck.reason === 'missing' ? 'package-manifest-missing' : 'package-manifest-not-regular-file',
+        detail:
+          manifestCheck.reason === 'missing'
+            ? '扩展必需清单文件 extension/manifest.json 缺失'
+            : '扩展清单 extension/manifest.json 必须为发布目录内的普通文件'
+      });
+    }
+  } else {
     try {
       const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
-      const declaredRefs = [];
-      if (typeof manifest?.background?.service_worker === 'string') {
-        declaredRefs.push(manifest.background.service_worker);
-      }
-      if (manifest?.icons && typeof manifest.icons === 'object') {
-        for (const iconPath of Object.values(manifest.icons)) {
-          if (typeof iconPath === 'string') declaredRefs.push(iconPath);
-        }
-      }
-      if (typeof manifest?.action?.default_icon === 'string') {
-        declaredRefs.push(manifest.action.default_icon);
-      } else if (manifest?.action?.default_icon && typeof manifest.action.default_icon === 'object') {
-        for (const iconPath of Object.values(manifest.action.default_icon)) {
-          if (typeof iconPath === 'string') declaredRefs.push(iconPath);
-        }
-      }
-      for (const ref of declaredRefs) {
-        const resolved = resolveSafeLocalPath(extensionDir, ref);
-        if (!resolved.ok) {
-          findings.push({
-            file: 'extension/manifest.json',
-            line: 1,
-            rule: 'package-manifest-invalid-path',
-            detail: '扩展清单声明了非法的资源路径'
-          });
-        } else if (!existsSync(resolved.fullPath)) {
+      if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+        findings.push({
+          file: 'extension/manifest.json',
+          line: 1,
+          rule: 'package-manifest-invalid',
+          detail: 'extension/manifest.json 根值必须为 JSON 对象'
+        });
+      } else {
+        const declaredRefs = [];
+        if (typeof manifest?.background?.service_worker === 'string' && manifest.background.service_worker.trim()) {
+          declaredRefs.push(manifest.background.service_worker);
+        } else {
           findings.push({
             file: 'extension/manifest.json',
             line: 1,
             rule: 'package-manifest-missing-asset',
-            detail: '扩展清单声明的本地资源缺失'
+            detail: '扩展清单缺少有效的 background.service_worker 声明'
           });
+        }
+
+        if (manifest?.icons && typeof manifest.icons === 'object' && !Array.isArray(manifest.icons)) {
+          const iconValues = Object.values(manifest.icons);
+          if (iconValues.length === 0) {
+            findings.push({
+              file: 'extension/manifest.json',
+              line: 1,
+              rule: 'package-manifest-missing-asset',
+              detail: '扩展清单 icons 声明不能为空'
+            });
+          }
+          for (const iconPath of iconValues) {
+            if (typeof iconPath !== 'string' || !iconPath.trim()) {
+              findings.push({
+                file: 'extension/manifest.json',
+                line: 1,
+                rule: 'package-manifest-invalid-path',
+                detail: '扩展清单 icons 包含非法路径值'
+              });
+            } else {
+              declaredRefs.push(iconPath);
+            }
+          }
+        } else {
+          findings.push({
+            file: 'extension/manifest.json',
+            line: 1,
+            rule: 'package-manifest-missing-asset',
+            detail: '扩展清单缺少有效的 icons 声明'
+          });
+        }
+
+        if (manifest?.action?.default_icon !== undefined) {
+          if (typeof manifest.action.default_icon === 'string') {
+            declaredRefs.push(manifest.action.default_icon);
+          } else if (
+            manifest.action.default_icon &&
+            typeof manifest.action.default_icon === 'object' &&
+            !Array.isArray(manifest.action.default_icon)
+          ) {
+            for (const iconPath of Object.values(manifest.action.default_icon)) {
+              if (typeof iconPath !== 'string' || !iconPath.trim()) {
+                findings.push({
+                  file: 'extension/manifest.json',
+                  line: 1,
+                  rule: 'package-manifest-invalid-path',
+                  detail: '扩展清单 action.default_icon 包含非法路径值'
+                });
+              } else {
+                declaredRefs.push(iconPath);
+              }
+            }
+          } else {
+            findings.push({
+              file: 'extension/manifest.json',
+              line: 1,
+              rule: 'package-manifest-invalid-path',
+              detail: '扩展清单 action.default_icon 结构无效'
+            });
+          }
+        }
+
+        for (const ref of declaredRefs) {
+          const resolved = resolveSafeLocalPath(extensionDir, ref);
+          if (!resolved.ok) {
+            findings.push({
+              file: 'extension/manifest.json',
+              line: 1,
+              rule: 'package-manifest-invalid-path',
+              detail: '扩展清单声明了非法的资源路径'
+            });
+          } else {
+            const assetCheck = await inspectRegularFileInside(extensionDir, resolved.fullPath);
+            if (!assetCheck.ok) {
+              findings.push({
+                file: 'extension/manifest.json',
+                line: 1,
+                rule: 'package-manifest-missing-asset',
+                detail: '扩展清单声明的本地资源缺失或非发布目录内普通文件'
+              });
+            }
+          }
         }
       }
     } catch {
@@ -816,26 +988,50 @@ export async function scanForbiddenAndPackage(
   }
 
   const workbenchHtmlPath = path.join(extensionDir, 'workbench.html');
-  if (existsSync(workbenchHtmlPath)) {
+  const htmlCheck = await inspectRegularFileInside(extensionDir, workbenchHtmlPath);
+  if (!htmlCheck.ok) {
+    if (htmlCheck.reason !== 'missing' || requireReleaseEntries) {
+      findings.push({
+        file: 'extension/workbench.html',
+        line: 1,
+        rule: htmlCheck.reason === 'missing' ? 'package-html-missing' : 'package-html-not-regular-file',
+        detail:
+          htmlCheck.reason === 'missing'
+            ? '工作台必需入口文件 extension/workbench.html 缺失'
+            : '工作台入口 extension/workbench.html 必须为发布目录内的普通文件'
+      });
+    }
+  } else {
     const htmlText = await readFile(workbenchHtmlPath, 'utf8');
     const lines = htmlText.split(/\r?\n/);
     const localTagRefRegex = /<(?:script\b[^>]*\bsrc|link\b[^>]*\bhref)\s*=\s*['"]([^'"]+)['"]/gi;
+    let localRefCount = 0;
     for (let index = 0; index < lines.length; index++) {
       localTagRefRegex.lastIndex = 0;
       let match;
       while ((match = localTagRefRegex.exec(lines[index])) !== null) {
         const ref = match[1].trim();
         if (/^(?:https?:|\/\/)/i.test(ref)) continue; // 远程资源由产物检查统一拦截
+        localRefCount++;
         const resolved = resolveSafeLocalPath(extensionDir, ref);
-        if (!resolved.ok || !existsSync(resolved.fullPath)) {
+        const assetCheck = resolved.ok ? await inspectRegularFileInside(extensionDir, resolved.fullPath) : { ok: false };
+        if (!resolved.ok || !assetCheck.ok) {
           findings.push({
             file: 'extension/workbench.html',
             line: index + 1,
             rule: 'package-html-missing-asset',
-            detail: '工作台入口 HTML 引用的本地构建产物缺失或路径非法'
+            detail: '工作台入口 HTML 引用的本地构建产物缺失、路径非法或非普通文件'
           });
         }
       }
+    }
+    if (requireReleaseEntries && localRefCount === 0) {
+      findings.push({
+        file: 'extension/workbench.html',
+        line: 1,
+        rule: 'package-html-missing-asset',
+        detail: '工作台入口 HTML 未引用任何本地构建产物'
+      });
     }
     const inlineScriptRegex = /<script\b(?![^>]*\bsrc\s*=)[^>]*>([\s\S]*?)<\/script>/gi;
     let inlineMatch;
@@ -853,22 +1049,79 @@ export async function scanForbiddenAndPackage(
   }
 
   const registryPath = path.join(extensionDir, 'features', 'registry.json');
-  if (existsSync(registryPath)) {
+  const registryCheck = await inspectRegularFileInside(extensionDir, registryPath);
+  if (!registryCheck.ok) {
+    if (registryCheck.reason !== 'missing' || requireReleaseEntries) {
+      findings.push({
+        file: 'extension/features/registry.json',
+        line: 1,
+        rule: registryCheck.reason === 'missing' ? 'package-registry-missing' : 'package-registry-not-regular-file',
+        detail:
+          registryCheck.reason === 'missing'
+            ? '功能必需注册表 extension/features/registry.json 缺失'
+            : '功能注册表 extension/features/registry.json 必须为发布目录内的普通文件'
+      });
+    }
+  } else {
     try {
       const entries = JSON.parse(await readFile(registryPath, 'utf8'));
       const featuresDir = path.join(extensionDir, 'features');
-      if (Array.isArray(entries)) {
+      if (!Array.isArray(entries) || entries.length === 0) {
+        findings.push({
+          file: 'extension/features/registry.json',
+          line: 1,
+          rule: 'package-registry-invalid-shape',
+          detail: 'extension/features/registry.json 根值必须为非空数组'
+        });
+      } else {
         for (const entry of entries) {
-          for (const field of ['module', 'contracts']) {
-            if (!entry?.[field]) continue;
-            const resolved = resolveSafeLocalPath(featuresDir, entry[field]);
-            if (!resolved.ok || !existsSync(resolved.fullPath)) {
+          if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+            findings.push({
+              file: 'extension/features/registry.json',
+              line: 1,
+              rule: 'package-registry-invalid-entry',
+              detail: '功能注册表条目必须为对象'
+            });
+            continue;
+          }
+          if (typeof entry.module !== 'string' || !entry.module.trim()) {
+            findings.push({
+              file: 'extension/features/registry.json',
+              line: 1,
+              rule: 'package-registry-invalid-entry',
+              detail: '功能注册表条目缺少有效的 module 字段'
+            });
+          } else {
+            const resolved = resolveSafeLocalPath(featuresDir, entry.module);
+            const assetCheck = resolved.ok ? await inspectRegularFileInside(featuresDir, resolved.fullPath) : { ok: false };
+            if (!resolved.ok || !assetCheck.ok) {
               findings.push({
                 file: 'extension/features/registry.json',
                 line: 1,
                 rule: 'package-registry-missing-asset',
-                detail: '功能注册表声明的模块或契约文件缺失或路径非法'
+                detail: '功能注册表声明的模块文件缺失、路径非法或非普通文件'
               });
+            }
+          }
+          if (entry.contracts !== undefined) {
+            if (typeof entry.contracts !== 'string' || !entry.contracts.trim()) {
+              findings.push({
+                file: 'extension/features/registry.json',
+                line: 1,
+                rule: 'package-registry-invalid-entry',
+                detail: '功能注册表条目的 contracts 字段必须为非空字符串'
+              });
+            } else {
+              const resolved = resolveSafeLocalPath(featuresDir, entry.contracts);
+              const assetCheck = resolved.ok ? await inspectRegularFileInside(featuresDir, resolved.fullPath) : { ok: false };
+              if (!resolved.ok || !assetCheck.ok) {
+                findings.push({
+                  file: 'extension/features/registry.json',
+                  line: 1,
+                  rule: 'package-registry-missing-asset',
+                  detail: '功能注册表声明的契约文件缺失、路径非法或非普通文件'
+                });
+              }
             }
           }
         }
@@ -883,7 +1136,7 @@ export async function scanForbiddenAndPackage(
     }
   }
 
-  // 3. 构建产物可提取文本与远程资源检查
+  // 3. 构建产物可提取文本与远程资源检查（超限未完成扫描必须阻断放行）
   const artifactFiles = files.filter(({ relPath }) =>
     relPath.startsWith('extension/ui-dist/') ||
     relPath.startsWith('extension/icons/') ||
@@ -900,6 +1153,12 @@ export async function scanForbiddenAndPackage(
         bytes: fileStat.size,
         limitBytes: maxFileBytes,
         reason: 'artifact-exceeds-limit'
+      });
+      findings.push({
+        file: relPath,
+        line: 1,
+        rule: 'artifact-scan-incomplete',
+        detail: '必需发布产物超出扫描上限，未完成扫描，阻断放行'
       });
       continue;
     }
