@@ -97,6 +97,10 @@ const EXTENSION_FORBIDDEN_EXTENSIONS = new Set([
 ]);
 const EXTENSION_FORBIDDEN_BASENAMES = new Set(['.ds_store', 'thumbs.db']);
 
+export const APPROVED_RELEASE_BINARY_EXTENSIONS = new Set([
+  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.woff', '.woff2'
+]);
+
 export function parseArgs(argv) {
   let mode = 'full';
   let help = false;
@@ -620,7 +624,34 @@ export async function scanSecretLeaks(
       }
       continue;
     }
-    if (inspected.kind !== 'text') continue;
+    if (inspected.kind === 'binary') {
+      if (isReleaseAssetPath(relPath)) {
+        if (inspected.bytes > maxFileBytes) {
+          skipped.push({
+            file: relPath,
+            bytes: inspected.bytes,
+            limitBytes: maxFileBytes,
+            reason: 'release-binary-exceeds-limit'
+          });
+          findings.push({
+            file: relPath,
+            line: 1,
+            rule: 'release-asset-scan-incomplete',
+            detail: '发布目录二进制文件超出扫描上限，扫描不完整，阻断放行'
+          });
+        } else {
+          const rawBuffer = await readFile(fullPath);
+          const extracted = extractPrintableAsciiStrings(rawBuffer).join('\n');
+          if (extracted.length > 0) {
+            const binaryHits = scanTextLinesWithSecretRules(relPath, extracted);
+            for (const hit of binaryHits) {
+              findings.push({ ...hit, line: 1 });
+            }
+          }
+        }
+      }
+      continue;
+    }
 
     const allowedCanaryDigests = controlledCanaries.get(relPath) ?? null;
     findings.push(...scanTextLinesWithSecretRules(relPath, inspected.text, { allowedCanaryDigests }));
@@ -1004,35 +1035,79 @@ export async function scanForbiddenAndPackage(
   } else {
     const htmlText = await readFile(workbenchHtmlPath, 'utf8');
     const lines = htmlText.split(/\r?\n/);
-    const localTagRefRegex = /<(?:script\b[^>]*\bsrc|link\b[^>]*\bhref)\s*=\s*['"]([^'"]+)['"]/gi;
-    let localRefCount = 0;
+    const scriptTagRegex = /<script\b([^>]*)>/gi;
+    const linkTagRegex = /<link\b([^>]*)>/gi;
+    const attrValue = (attrs, name) => {
+      const m = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i').exec(attrs);
+      return m ? (m[1] ?? m[2] ?? '').trim() : null;
+    };
+
+    let validLocalScriptCount = 0;
+    let validLocalStylesheetCount = 0;
+
     for (let index = 0; index < lines.length; index++) {
-      localTagRefRegex.lastIndex = 0;
-      let match;
-      while ((match = localTagRefRegex.exec(lines[index])) !== null) {
-        const ref = match[1].trim();
-        if (/^(?:https?:|\/\/)/i.test(ref)) continue; // 远程资源由产物检查统一拦截
-        localRefCount++;
-        const resolved = resolveSafeLocalPath(extensionDir, ref);
+      const line = lines[index];
+
+      scriptTagRegex.lastIndex = 0;
+      let sMatch;
+      while ((sMatch = scriptTagRegex.exec(line)) !== null) {
+        const src = attrValue(sMatch[1], 'src');
+        if (!src || /^(?:https?:|\/\/)/i.test(src)) continue; // 远程资源由产物检查统一拦截
+        const resolved = resolveSafeLocalPath(extensionDir, src);
         const assetCheck = resolved.ok ? await inspectRegularFileInside(extensionDir, resolved.fullPath) : { ok: false };
-        if (!resolved.ok || !assetCheck.ok) {
+        const scriptExt = resolved.ok ? path.extname(resolved.fullPath).toLowerCase() : '';
+        if (!resolved.ok || !assetCheck.ok || (scriptExt !== '.js' && scriptExt !== '.mjs')) {
           findings.push({
             file: 'extension/workbench.html',
             line: index + 1,
             rule: 'package-html-missing-asset',
-            detail: '工作台入口 HTML 引用的本地构建产物缺失、路径非法或非普通文件'
+            detail: '工作台入口 HTML 引用的本地脚本缺失、类型非法或非普通文件'
           });
+        } else {
+          validLocalScriptCount++;
+        }
+      }
+
+      linkTagRegex.lastIndex = 0;
+      let lMatch;
+      while ((lMatch = linkTagRegex.exec(line)) !== null) {
+        const href = attrValue(lMatch[1], 'href');
+        if (!href || /^(?:https?:|\/\/)/i.test(href)) continue;
+        const rel = (attrValue(lMatch[1], 'rel') ?? '').toLowerCase();
+        const isStylesheet = rel.split(/\s+/).includes('stylesheet');
+        const resolved = resolveSafeLocalPath(extensionDir, href);
+        const assetCheck = resolved.ok ? await inspectRegularFileInside(extensionDir, resolved.fullPath) : { ok: false };
+        const linkExt = resolved.ok ? path.extname(resolved.fullPath).toLowerCase() : '';
+        if (!resolved.ok || !assetCheck.ok || (isStylesheet && linkExt !== '.css')) {
+          findings.push({
+            file: 'extension/workbench.html',
+            line: index + 1,
+            rule: 'package-html-missing-asset',
+            detail: '工作台入口 HTML 引用的本地样式或资源缺失、类型非法或非普通文件'
+          });
+        } else if (isStylesheet) {
+          validLocalStylesheetCount++;
         }
       }
     }
-    if (requireReleaseEntries && localRefCount === 0) {
+
+    if (requireReleaseEntries && validLocalScriptCount === 0) {
       findings.push({
         file: 'extension/workbench.html',
         line: 1,
-        rule: 'package-html-missing-asset',
-        detail: '工作台入口 HTML 未引用任何本地构建产物'
+        rule: 'package-html-missing-script',
+        detail: '工作台入口 HTML 缺少必需的本地 JS 脚本引用'
       });
     }
+    if (requireReleaseEntries && validLocalStylesheetCount === 0) {
+      findings.push({
+        file: 'extension/workbench.html',
+        line: 1,
+        rule: 'package-html-missing-stylesheet',
+        detail: '工作台入口 HTML 缺少必需的本地 CSS 样式表引用'
+      });
+    }
+
     const inlineScriptRegex = /<script\b(?![^>]*\bsrc\s*=)[^>]*>([\s\S]*?)<\/script>/gi;
     let inlineMatch;
     while ((inlineMatch = inlineScriptRegex.exec(htmlText)) !== null) {
@@ -1136,15 +1211,10 @@ export async function scanForbiddenAndPackage(
     }
   }
 
-  // 3. 构建产物可提取文本与远程资源检查（超限未完成扫描必须阻断放行）
-  const artifactFiles = files.filter(({ relPath }) =>
-    relPath.startsWith('extension/ui-dist/') ||
-    relPath.startsWith('extension/icons/') ||
-    relPath === 'extension/workbench.html' ||
-    /^extension\/labs\/[^/]+\.html$/i.test(relPath)
-  );
+  // 3. 统一发布资产全量检查（覆盖整个 extension/**，含普通扩展子目录内的二进制与构建产物，超限未完成扫描必须阻断放行）
+  const releaseFiles = files.filter(({ relPath }) => isReleaseAssetPath(relPath));
 
-  for (const { fullPath, relPath } of artifactFiles) {
+  for (const { fullPath, relPath } of releaseFiles) {
     const ext = path.extname(relPath).toLowerCase();
     const fileStat = await stat(fullPath);
     if (fileStat.size > maxFileBytes) {
@@ -1152,13 +1222,13 @@ export async function scanForbiddenAndPackage(
         file: relPath,
         bytes: fileStat.size,
         limitBytes: maxFileBytes,
-        reason: 'artifact-exceeds-limit'
+        reason: 'release-asset-exceeds-limit'
       });
       findings.push({
         file: relPath,
         line: 1,
         rule: 'artifact-scan-incomplete',
-        detail: '必需发布产物超出扫描上限，未完成扫描，阻断放行'
+        detail: '必需发布资产超出扫描上限，未完成扫描，阻断放行'
       });
       continue;
     }
@@ -1166,6 +1236,14 @@ export async function scanForbiddenAndPackage(
     const rawBuffer = await readFile(fullPath);
     const isBinary = BINARY_EXTENSIONS.has(ext) || rawBuffer.includes(0);
     if (isBinary) {
+      if (!APPROVED_RELEASE_BINARY_EXTENSIONS.has(ext)) {
+        findings.push({
+          file: relPath,
+          line: 1,
+          rule: 'package-unapproved-binary-asset',
+          detail: '扩展发布目录包含未经批准的二进制文件'
+        });
+      }
       const extracted = extractPrintableAsciiStrings(rawBuffer).join('\n');
       if (extracted.length > 0) {
         const secretHits = scanTextLinesWithSecretRules(relPath, extracted, { rulePrefix: 'artifact-' });
@@ -1179,7 +1257,7 @@ export async function scanForbiddenAndPackage(
               file: relPath,
               line: 1,
               rule: 'artifact-remote-resource',
-              detail: '二进制构建产物可提取文本包含远程外部资源引用'
+              detail: '二进制发布资产可提取文本包含远程外部资源引用'
             });
             break;
           }
@@ -1192,7 +1270,15 @@ export async function scanForbiddenAndPackage(
     if (relPath.startsWith('extension/ui-dist/')) {
       findings.push(...scanTextLinesWithSecretRules(relPath, text, { rulePrefix: 'artifact-' }));
     }
-    findings.push(...scanArtifactRemoteResources(relPath, ext, text));
+    if (
+      relPath.startsWith('extension/ui-dist/') ||
+      ext === '.html' ||
+      ext === '.htm' ||
+      ext === '.css' ||
+      ext === '.svg'
+    ) {
+      findings.push(...scanArtifactRemoteResources(relPath, ext, text));
+    }
   }
 
   return { ok: findings.length === 0, findings, skipped };

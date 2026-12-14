@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  APPROVED_RELEASE_BINARY_EXTENSIONS,
   CHROME_QA_SCRIPTS,
   CONTROLLED_SYNTHETIC_CANARIES,
   DEFAULT_MAX_TEXT_SCAN_BYTES,
@@ -632,8 +633,12 @@ test('OPT-001：非发布大文本跳过仅显式报告，但超限发布目录/
       await writeFixtureFile(
         dir,
         'extension/workbench.html',
-        '<script type="module" src="ui-dist/huge-bundle.js"></script>\n'
+        [
+          '<link rel="stylesheet" href="ui-dist/workbench.css">',
+          '<script type="module" src="ui-dist/huge-bundle.js"></script>'
+        ].join('\n') + '\n'
       );
+      await writeFixtureFile(dir, 'extension/ui-dist/workbench.css', 'body { color: #fff; }\n');
       await writeFixtureFile(dir, 'extension/ui-dist/huge-bundle.js', largeText);
       await writeFixtureFile(
         dir,
@@ -656,7 +661,7 @@ test('OPT-001：非发布大文本跳过仅显式报告，但超限发布目录/
       const pkgRes = await scanForbiddenAndPackage(dir, { maxFileBytes: 256 });
       assert.equal(pkgRes.ok, false);
       assert.equal(
-        pkgRes.skipped.some(item => item.file === 'extension/ui-dist/huge-bundle.js' && item.reason === 'artifact-exceeds-limit'),
+        pkgRes.skipped.some(item => item.file === 'extension/ui-dist/huge-bundle.js' && item.reason === 'release-asset-exceeds-limit'),
         true
       );
       assert.equal(
@@ -711,7 +716,8 @@ test('OPT-001：发布必需入口缺失、畸形注册表或声明资源为目�
       assert.equal(res.ok, false);
       const rules = new Set(res.findings.map(f => f.rule));
       assert.equal(rules.has('package-manifest-invalid'), true);
-      assert.equal(rules.has('package-html-missing-asset'), true);
+      assert.equal(rules.has('package-html-missing-script'), true);
+      assert.equal(rules.has('package-html-missing-stylesheet'), true);
       assert.equal(rules.has('package-registry-invalid-shape'), true);
     }
   );
@@ -894,6 +900,167 @@ test('OPT-001：独立禁入文件、打包清单与产物可提取文本/远程
       assert.equal(allDetails.includes(fakeToken.slice(0, 6)), false);
       assert.equal(allDetails.includes('cdn.jsdelivr.net'), false);
       assert.equal(allDetails.includes('fonts.googleapis.com'), false);
+    }
+  );
+});
+
+test('OPT-001：普通扩展子目录内的二进制发布文件全量受检（合法放行，含敏感/外链/超限/未经批准二进制均阻断）', async () => {
+  assert.equal(APPROVED_RELEASE_BINARY_EXTENSIONS.has('.png'), true);
+  assert.equal(APPROVED_RELEASE_BINARY_EXTENSIONS.has('.bin'), false);
+  const fakeToken = 'EAA' + 'H1122334455abcdefghijklmnopqrstuvwxyzQWER9012';
+  const cleanPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01, 0x02, 0x03]);
+
+  const scaffoldValidRelease = async dir => {
+    await writeFixtureFile(
+      dir,
+      'extension/manifest.json',
+      JSON.stringify({
+        manifest_version: 3,
+        icons: { '16': 'icons/16.png' },
+        background: { service_worker: 'background.mjs' }
+      })
+    );
+    await writeFixtureFile(dir, 'extension/background.mjs', 'export {};\n');
+    await writeFixtureFile(dir, 'extension/icons/16.png', cleanPng);
+    await writeFixtureFile(
+      dir,
+      'extension/workbench.html',
+      '<link rel="stylesheet" href="ui-dist/workbench.css">\n<script type="module" src="ui-dist/workbench.js"></script>\n'
+    );
+    await writeFixtureFile(dir, 'extension/ui-dist/workbench.css', 'body { color: #fff; }\n');
+    await writeFixtureFile(dir, 'extension/ui-dist/workbench.js', 'export const ok = true;\n');
+    await writeFixtureFile(dir, 'extension/features/registry.json', JSON.stringify([{ module: './bm.mjs' }]));
+    await writeFixtureFile(dir, 'extension/features/bm.mjs', 'export default {};\n');
+  };
+
+  // 1. 普通扩展子目录中的干净、经批准二进制通过两条扫描
+  await withTempFixture(
+    async dir => {
+      await scaffoldValidRelease(dir);
+      await writeFixtureFile(dir, 'extension/assets/badge.png', cleanPng);
+    },
+    async dir => {
+      const secretRes = await scanSecretLeaks(dir);
+      assert.equal(secretRes.ok, true, `干净子目录 PNG 应通过脱敏扫描：${JSON.stringify(secretRes.findings)}`);
+      const pkgRes = await scanForbiddenAndPackage(dir);
+      assert.equal(pkgRes.ok, true, `干净子目录 PNG 应通过打包扫描：${JSON.stringify(pkgRes.findings)}`);
+    }
+  );
+
+  // 2. 普通扩展子目录二进制：含敏感/外链、超限、未经批准类型均阻断，且不回显敏感片段
+  await withTempFixture(
+    async dir => {
+      await scaffoldValidRelease(dir);
+      await writeFixtureFile(
+        dir,
+        'extension/assets/tainted.png',
+        Buffer.concat([cleanPng, Buffer.from(`payload ${fakeToken} https://cdn.jsdelivr.net/pkg/a.js`)])
+      );
+      await writeFixtureFile(
+        dir,
+        'extension/assets/oversized.png',
+        Buffer.concat([cleanPng, Buffer.alloc(400, 0x42)])
+      );
+      await writeFixtureFile(
+        dir,
+        'extension/features/opaque.bin',
+        Buffer.from([0x00, 0x01, 0x02, 0x03])
+      );
+    },
+    async dir => {
+      const secretRes = await scanSecretLeaks(dir, { maxFileBytes: 256 });
+      assert.equal(secretRes.ok, false);
+      assert.equal(
+        secretRes.findings.some(f => f.file === 'extension/assets/tainted.png' && f.rule === 'secret-meta-access-token'),
+        true
+      );
+      assert.equal(
+        secretRes.findings.some(f => f.file === 'extension/assets/oversized.png' && f.rule === 'release-asset-scan-incomplete'),
+        true
+      );
+      assert.equal(
+        secretRes.skipped.some(s => s.file === 'extension/assets/oversized.png' && s.reason === 'release-binary-exceeds-limit'),
+        true
+      );
+      assert.equal(secretRes.findings.map(f => f.detail).join('\n').includes(fakeToken.slice(0, 6)), false);
+
+      const pkgRes = await scanForbiddenAndPackage(dir, { maxFileBytes: 256 });
+      assert.equal(pkgRes.ok, false);
+      assert.equal(
+        pkgRes.findings.some(f => f.file === 'extension/assets/tainted.png' && f.rule === 'artifact-secret-meta-access-token'),
+        true
+      );
+      assert.equal(
+        pkgRes.findings.some(f => f.file === 'extension/assets/tainted.png' && f.rule === 'artifact-remote-resource'),
+        true
+      );
+      assert.equal(
+        pkgRes.findings.some(f => f.file === 'extension/assets/oversized.png' && f.rule === 'artifact-scan-incomplete'),
+        true
+      );
+      assert.equal(
+        pkgRes.findings.some(f => f.file === 'extension/features/opaque.bin' && f.rule === 'package-unapproved-binary-asset'),
+        true
+      );
+      assert.equal(pkgRes.findings.map(f => f.detail).join('\n').includes(fakeToken.slice(0, 6)), false);
+    }
+  );
+});
+
+test('OPT-001：工作台入口 workbench.html 按职责分别验证必需 JS 脚本与 CSS 样式表，缺任一类均失败', async () => {
+  const scaffoldBase = async (dir, htmlContent) => {
+    await writeFixtureFile(
+      dir,
+      'extension/manifest.json',
+      JSON.stringify({
+        manifest_version: 3,
+        icons: { '16': 'icons/16.png' },
+        background: { service_worker: 'background.mjs' }
+      })
+    );
+    await writeFixtureFile(dir, 'extension/background.mjs', 'export {};\n');
+    await writeFixtureFile(dir, 'extension/icons/16.png', Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]));
+    await writeFixtureFile(dir, 'extension/ui-dist/workbench.js', 'export const ok = true;\n');
+    await writeFixtureFile(dir, 'extension/ui-dist/workbench.css', 'body { color: #fff; }\n');
+    await writeFixtureFile(dir, 'extension/features/registry.json', JSON.stringify([{ module: './bm.mjs' }]));
+    await writeFixtureFile(dir, 'extension/features/bm.mjs', 'export default {};\n');
+    await writeFixtureFile(dir, 'extension/workbench.html', htmlContent);
+  };
+
+  // 1. 仅有 JS 脚本、缺少 CSS 样式表 -> 失败
+  await withTempFixture(
+    dir => scaffoldBase(dir, '<script type="module" src="ui-dist/workbench.js"></script>\n'),
+    async dir => {
+      const res = await scanForbiddenAndPackage(dir);
+      assert.equal(res.ok, false);
+      const rules = new Set(res.findings.map(f => f.rule));
+      assert.equal(rules.has('package-html-missing-stylesheet'), true);
+      assert.equal(rules.has('package-html-missing-script'), false);
+    }
+  );
+
+  // 2. 仅有 CSS 样式表、缺少 JS 脚本 -> 失败
+  await withTempFixture(
+    dir => scaffoldBase(dir, '<link href="ui-dist/workbench.css" rel="stylesheet">\n'),
+    async dir => {
+      const res = await scanForbiddenAndPackage(dir);
+      assert.equal(res.ok, false);
+      const rules = new Set(res.findings.map(f => f.rule));
+      assert.equal(rules.has('package-html-missing-script'), true);
+      assert.equal(rules.has('package-html-missing-stylesheet'), false);
+    }
+  );
+
+  // 3. JS 与 CSS 均存在 -> 通过
+  await withTempFixture(
+    dir =>
+      scaffoldBase(
+        dir,
+        '<link href="ui-dist/workbench.css" rel="stylesheet">\n<script type="module" src="ui-dist/workbench.js"></script>\n'
+      ),
+    async dir => {
+      const res = await scanForbiddenAndPackage(dir);
+      assert.equal(res.ok, true, `同时具备 JS 与 CSS 应通过：${JSON.stringify(res.findings)}`);
     }
   );
 });
